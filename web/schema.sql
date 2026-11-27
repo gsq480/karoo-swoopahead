@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS reports (
   lng         REAL NOT NULL,
   heading_deg REAL,                -- direction of travel at the tap, if known
   at          TEXT NOT NULL,       -- ISO UTC, when it happened
-  source      TEXT NOT NULL CHECK (source IN ('karoo', 'web', 'hand', 'datavic')),
+  source      TEXT NOT NULL CHECK (source IN ('karoo', 'web', 'hand', 'datavic', 'magpiealert')),
   uid         TEXT NOT NULL UNIQUE,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   activity    TEXT,                -- what the reporter was doing: cycling, walking, running or other

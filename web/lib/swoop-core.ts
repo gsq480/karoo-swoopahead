@@ -6,7 +6,7 @@
 // anything further makes a spot. The service decides which spots are live, so
 // the Karoo holds no rules of its own.
 
-export type SwoopSource = "karoo" | "web" | "hand" | "datavic";
+export type SwoopSource = "karoo" | "web" | "hand" | "datavic" | "magpiealert";
 export type SwoopStatus = "active" | "quiet" | "removed";
 
 export type SwoopSpot = {
