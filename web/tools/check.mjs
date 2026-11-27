@@ -22,8 +22,8 @@ import {
   plausibleReport, validReport, MAX_SPOTS,
 } from "../lib/swoop-core.ts";
 import {
-  DEFAULTS, addReport, allSpots, approveSpot, quietSpot, readSettings, removeReport, removeSpot, renameSpot, rulesFrom,
-  settingProblem, spotsNear, wakeSpot, withinLimit, writeSetting,
+  DEFAULTS, addReport, allSpots, approveSpot, quietSpot, readSettings, removeReport, removeSource, removeSpot, renameSpot,
+  rulesFrom, settingProblem, sourceCounts, spotsNear, wakeSpot, withinLimit, writeSetting,
 } from "../lib/store.ts";
 
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -222,6 +222,31 @@ console.log("website reports are held, and can be taken back");
   check("another Karoo's install id removes nothing", (await removeReport(db, "tap-bbbbbbb2", { install: "install-9" }, 86_400_000, soon)) === "not-found");
   check("the undo code is kept with the report", sqlite.prepare("SELECT cancel FROM reports WHERE uid = 'web-aaaaaaa1'").get().cancel === "code-1");
   check("the rule itself: only a Karoo tap or a later day confirms", confirmsHeld(one.spot, tap("x", HERE, "2026-10-10T02:00:00Z")) && !confirmsHeld(one.spot, web("y", HERE, "2026-10-10T09:00:00Z")));
+}
+
+console.log("outside sources");
+{
+  const { db } = freshDb();
+  const ma = (uid, pos, at) => ({ install: null, ...pos, at, source: "magpiealert", uid, name: "Test St, Testville" });
+  await addReport(db, ma("magpiealert-1", north(0), "2026-09-01T01:00:00Z"), RULES.mergeM);
+  await addReport(db, ma("magpiealert-2", north(30), "2026-09-02T01:00:00Z"), RULES.mergeM);
+  const alone = await addReport(db, ma("magpiealert-3", north(5000), "2026-09-03T01:00:00Z"), RULES.mergeM);
+  const shared = await addReport(db, tap("tap-mixed-1", north(10), "2026-10-05T01:00:00Z"), RULES.mergeM);
+  await addReport(db, { ...ma("datavic-1", north(9000), "2026-09-04T01:00:00Z"), source: "datavic" }, RULES.mergeM);
+  const counts = await sourceCounts(db);
+  const mc = counts.find((c) => c.source === "magpiealert");
+  check("each outside source is counted", mc.reports === 3 && mc.spots === 2 && counts.find((c) => c.source === "datavic").reports === 1);
+  const removed = await removeSource(db, "magpiealert");
+  check("removing a source says how many went", removed.reports === 3 && removed.spots === 1, JSON.stringify(removed));
+  const left = await allSpots(db);
+  check("a spot only that source reported is deleted", !left.some((s) => s.id === alone.spot.id));
+  const mixed = left.find((s) => s.id === shared.spot.id);
+  check("a spot a rider also reported stays, with its count and dates put right",
+    mixed && mixed.reports === 1 && mixed.first_report === "2026-10-05T01:00:00.000Z" && mixed.last_report === "2026-10-05T01:00:00.000Z");
+  check("other sources are left alone", (await sourceCounts(db)).find((c) => c.source === "datavic").reports === 1 && left.length === 2);
+  check("a source with nothing left counts zero", (await sourceCounts(db)).find((c) => c.source === "magpiealert").reports === 0);
+  const again = await addReport(db, ma("magpiealert-1", north(0), "2026-09-01T01:00:00Z"), RULES.mergeM);
+  check("importing again puts a removed report back", again.repeat === false);
 }
 
 console.log("limits and settings");

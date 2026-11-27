@@ -81,6 +81,13 @@
     </section>
 
     <section>
+      <h2>Imported reports</h2>
+      <p class="dim">Reports brought in from other lists. Remove all takes out every report from that list, and any spot nobody else reported. Spots a rider also reported stay. Running the import again puts them back.</p>
+      <div id="sources"></div>
+      <p id="sourcenote" role="status"></p>
+    </section>
+
+    <section>
       <h2>Newest reports</h2>
       <p class="dim">The sender column is the first six characters of a Karoo's random id. Many reports from one sender in odd places is the sign of junk.</p>
       <div class="scroll"><table id="reports"></table></div>
@@ -128,7 +135,7 @@ async function open() {
   $("gate").hidden = true; $("app").hidden = false; $("signout").hidden = false;
   if (!map) makeMap();
   draw();
-  drawSettings(); drawReports();
+  drawSettings(); drawSources(); drawReports();
 }
 
 function makeMap() {
@@ -201,7 +208,7 @@ async function change(body, done) {
     state = await api("state");
     $("note").textContent = done;
     if (body.action === "add") picked = answer.spot;
-    draw(); drawReports();
+    draw(); drawSources(); drawReports();
   } catch (e) { $("note").textContent = e.message; }
 }
 
@@ -248,6 +255,41 @@ $("settings").addEventListener("submit", async (e) => {
     }
   }
 });
+
+const SOURCE_NAMES = { datavic: "Victoria's swooping bird data", magpiealert: "Magpie Alert" };
+const plural = (n, word) => n.toLocaleString("en-AU") + " " + word + (n === 1 ? "" : "s");
+function drawSources() {
+  const box = $("sources");
+  box.innerHTML = "";
+  for (const s of state.sources || []) {
+    const row = document.createElement("div"); row.className = "row"; row.style.marginBottom = "8px";
+    const text = document.createElement("span");
+    text.textContent = (SOURCE_NAMES[s.source] || s.source) + ": " + plural(s.reports, "report") + " in " + plural(s.spots, "spot") + ".";
+    row.append(text);
+    if (s.reports > 0) {
+      const b = document.createElement("button");
+      const reset = () => { b.textContent = "Remove all"; b.classList.remove("on"); b.dataset.armed = ""; };
+      reset();
+      b.onclick = async () => {
+        if (!b.dataset.armed) {
+          b.dataset.armed = "1"; b.classList.add("on");
+          b.textContent = "Press again to remove " + plural(s.reports, "report");
+          setTimeout(() => { if (b.isConnected) reset(); }, 5000);
+          return;
+        }
+        b.disabled = true; b.textContent = "Removing...";
+        try {
+          const answer = await api("source", { source: s.source, action: "remove" });
+          state = await api("state");
+          $("sourcenote").textContent = "Removed " + plural(answer.removed.reports, "report") + " and " + plural(answer.removed.spots, "spot") + ".";
+          picked = null; draw(); drawSources(); drawReports();
+        } catch (e) { $("sourcenote").textContent = e.message; b.disabled = false; reset(); }
+      };
+      row.append(b);
+    }
+    box.append(row);
+  }
+}
 
 function drawReports() {
   const t = $("reports");

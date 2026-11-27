@@ -3,7 +3,7 @@
 
 import {
   confirmsHeld, haversineM, localYearMonth,
-  type SwoopReport, type SwoopRules, type SwoopSpot,
+  type SwoopReport, type SwoopRules, type SwoopSource, type SwoopSpot,
 } from "./swoop-core.ts";
 
 type Stmt = {
@@ -154,6 +154,39 @@ export async function removeReport(
   if (!left || left.n === 0) await db.prepare("DELETE FROM spots WHERE id = ?").bind(row.spot_id).run();
   else await db.prepare("UPDATE spots SET reports = ?, first_report = ?, last_report = ? WHERE id = ?").bind(left.n, left.first, left.last, row.spot_id).run();
   return "removed";
+}
+
+// Outside records brought in through admin/import, which the admin page can
+// count and take out again by where they came from.
+export const OUTSIDE_SOURCES: SwoopSource[] = ["datavic", "magpiealert"];
+
+export async function sourceCounts(db: Db): Promise<{ source: SwoopSource; reports: number; spots: number }[]> {
+  const found = (await db.prepare(
+    `SELECT source, COUNT(*) AS reports, COUNT(DISTINCT spot_id) AS spots FROM reports
+      WHERE source IN (${OUTSIDE_SOURCES.map(() => "?").join(", ")}) GROUP BY source`,
+  ).bind(...OUTSIDE_SOURCES).all<{ source: SwoopSource; reports: number; spots: number }>()).results;
+  return OUTSIDE_SOURCES.map((source) => found.find((f) => f.source === source) ?? { source, reports: 0, spots: 0 });
+}
+
+// Delete every report from one outside source. A spot with no other reports
+// goes too; a spot a rider also reported keeps the rider's reports, with its
+// count and dates put right. Running the import again puts them back.
+export async function removeSource(db: Db, source: SwoopSource): Promise<{ reports: number; spots: number }> {
+  const before = await db.prepare("SELECT COUNT(*) AS n FROM reports WHERE source = ?").bind(source).first<{ n: number }>();
+  const only = `FROM spots WHERE id IN (SELECT spot_id FROM reports WHERE source = ?)
+       AND id NOT IN (SELECT spot_id FROM reports WHERE source != ?)`;
+  // Counted first: D1's change count also takes in the reports a deleted spot carries with it.
+  const gone = await db.prepare(`SELECT COUNT(*) AS n ${only}`).bind(source, source).first<{ n: number }>();
+  await db.prepare(`DELETE ${only}`).bind(source, source).run();
+  await db.prepare("DELETE FROM reports WHERE source = ?").bind(source).run();
+  await db.prepare(
+    `UPDATE spots SET
+       reports = (SELECT COUNT(*) FROM reports r WHERE r.spot_id = spots.id),
+       first_report = (SELECT MIN(at) FROM reports r WHERE r.spot_id = spots.id),
+       last_report = (SELECT MAX(at) FROM reports r WHERE r.spot_id = spots.id)
+     WHERE reports != (SELECT COUNT(*) FROM reports r WHERE r.spot_id = spots.id)`,
+  ).run();
+  return { reports: before?.n ?? 0, spots: gone?.n ?? 0 };
 }
 
 // The admin says a held spot is real.
