@@ -52,7 +52,9 @@ def send(base, key, batch):
     req = urllib.request.Request(
         f"{base}/api/admin/import",
         data=json.dumps({"source": "magpiealert", "reports": batch}).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        # Cloudflare refuses Python's default User-Agent (error 1010), so name the tool.
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                 "User-Agent": "swoopahead-import/0.1"},
         method="POST")
     for attempt in range(4):
         try:
