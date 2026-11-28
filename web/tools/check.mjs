@@ -16,14 +16,15 @@ import { readFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { jsonWith } from "../lib/http.ts";
 
 import {
-  confirmsHeld, forKaroo, forMap, haversineM, inAustralia, inSeason, isKnown, isLive, liveSpots, localYearMonth,
-  plausibleReport, validReport, MAX_SPOTS,
+  confirmsHeld, forKaroo, forMap, haversineM, inAustralia, inSeason, isKnown, isLive, knownCut, liveSpots, localDay,
+  localYearMonth, offsetSpan, plausibleReport, validReport, MAX_SPOTS,
 } from "../lib/swoop-core.ts";
 import {
-  DEFAULTS, addReport, allSpots, approveSpot, quietSpot, readSettings, removeReport, removeSource, removeSpot, renameSpot,
-  rulesFrom, settingProblem, sourceCounts, spotsNear, wakeSpot, withinLimit, writeSetting,
+  DEFAULTS, addReport, adminSpotsJson, allSpots, approveSpot, karooSpotsJson, mapSpotsJson, quietSpot, readSettings, removeReport,
+  removeSource, removeSpot, renameSpot, rulesFrom, settingProblem, sourceCounts, wakeSpot, withinLimit, writeSetting,
 } from "../lib/store.ts";
 
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -105,7 +106,7 @@ console.log("reports and spots");
   const now = new Date("2026-10-15T00:00:00Z");
   await removeSpot(db, first.spot.id);
   check("a removed spot is not live", !isLive((await allSpots(db)).find((s) => s.id === first.spot.id), now, RULES));
-  check("a removed spot is not sent to a Karoo", !(await spotsNear(db, HERE, 3)).some((s) => s.id === first.spot.id));
+  check("a removed spot is not sent to a Karoo", !JSON.parse(await karooSpotsJson(db, HERE, 3, knownCut(now, RULES), now)).some((s) => s.id === first.spot.id));
   const back = await addReport(db, tap("tap-aaaaaaa6", HERE, "2026-10-14T22:00:00Z"), RULES.mergeM);
   check("a fresh report brings a removed spot back", back.spot.id === first.spot.id && back.spot.status === "active" && !back.created);
 
@@ -116,7 +117,7 @@ console.log("reports and spots");
   await wakeSpot(db, far.spot.id);
   check("wake makes it live again", isLive((await allSpots(db)).find((s) => s.id === far.spot.id), now, RULES));
 
-  check("a spot 500 km away is outside a Karoo's box", !(await spotsNear(db, { lat: HERE.lat + 4.5, lng: HERE.lng }, 3)).length);
+  check("a spot 500 km away is outside a Karoo's box", !JSON.parse(await karooSpotsJson(db, { lat: HERE.lat + 4.5, lng: HERE.lng }, 3, knownCut(now, RULES), now)).length);
 }
 
 console.log("what counts as live");
@@ -139,6 +140,85 @@ console.log("what counts as live");
     const { year, month } = localYearMonth("2026-12-31T13:30:00Z");
     return year === 2027 && month === 1;
   })());
+}
+
+console.log("local dates across the clock changes");
+{
+  const ref = (iso) => new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(new Date(iso));
+  check("daylight saving starts: midnight moves from 14:00 to 13:00 UTC",
+    localDay("2026-10-03T13:59:59.999Z") === "2026-10-03" && localDay("2026-10-03T14:00:00.000Z") === "2026-10-04"
+    && localDay("2026-10-04T12:59:59.999Z") === "2026-10-04" && localDay("2026-10-04T13:00:00.000Z") === "2026-10-05");
+  check("daylight saving ends: midnight moves back to 14:00 UTC",
+    localDay("2026-04-04T12:59:59.999Z") === "2026-04-04" && localDay("2026-04-04T13:00:00.000Z") === "2026-04-05"
+    && localDay("2026-04-05T13:59:59.999Z") === "2026-04-05" && localDay("2026-04-05T14:00:00.000Z") === "2026-04-06");
+  let differ = 0;
+  for (const day of ["2026-04-04", "2026-04-05", "2026-10-03", "2026-10-04", "2026-12-31"])
+    for (let m = -720; m < 2160; m += 1) {
+      const t = new Date(Date.parse(day + "T00:00:00Z") + m * 60_000).toISOString();
+      const want = ref(t), ym = localYearMonth(t);
+      if (localDay(t) !== want || `${ym.year}-${String(ym.month).padStart(2, "0")}` !== want.slice(0, 7)) differ++;
+    }
+  check("every minute around the changes matches Intl", differ === 0, `${differ} differ`);
+  check("the keep-seasons cut is local midnight on 1 January",
+    knownCut(new Date("2026-10-15T00:00:00Z"), RULES).since === "2024-12-31T13:00:00.000Z"
+    && knownCut(new Date("2026-10-15T00:00:00Z"), { ...RULES, keepSeasons: 1 }).since === "2025-12-31T13:00:00.000Z");
+  const span = offsetSpan(Date.parse("2026-01-01T00:00:00Z"), Date.parse("2027-01-01T00:00:00Z"));
+  check("the clock changes found to the minute", span.first === 660 && JSON.stringify(span.changes) === JSON.stringify([
+    { at: "2026-04-04T16:00:00.000Z", minutes: 600 }, { at: "2026-10-03T16:00:00.000Z", minutes: 660 }]), JSON.stringify(span));
+  const perth = offsetSpan(Date.parse("2026-01-01T00:00:00Z"), Date.parse("2027-01-01T00:00:00Z"), "Australia/Perth");
+  check("a zone with no daylight saving has no changes", perth.first === 480 && perth.changes.length === 0);
+  const res = jsonWith({ on: true, months: [8] }, "spots", "[[1,2]]");
+  check("a reply with database JSON spliced in parses whole",
+    JSON.stringify(await res.json()) === JSON.stringify({ on: true, months: [8], spots: [[1, 2]] }));
+}
+
+console.log("the database picks what the rules pick");
+{
+  const { db, sqlite } = freshDb();
+  let seed = 7;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = (xs) => xs[Math.floor(rand() * xs.length)];
+  const edge = Date.parse("2024-12-31T13:00:00.000Z");
+  const insert = sqlite.prepare(`INSERT INTO spots (lat, lng, name, status, quiet_season, first_report, last_report, reports, held)
+    VALUES (?, ?, NULL, ?, ?, ?, ?, 1, ?)`);
+  for (let i = 0; i < 600; i++) {
+    const at = new Date(rand() < 0.2 ? edge + Math.round((rand() - 0.5) * 4000) : Date.parse("2023-06-01T00:00:00Z") + rand() * 4 * 365 * 86_400_000).toISOString();
+    insert.run(HERE.lat + (rand() - 0.5) * 8, HERE.lng + (rand() - 0.5) * 8, pick(["active", "active", "quiet", "removed"]),
+      pick([null, 2025, 2026]), at, at, rand() < 0.2 ? 1 : 0);
+  }
+  // Spots on each cut the tests use, to the millisecond, and either side.
+  for (const cut of ["2023-12-31T13:00:00.000Z", "2024-12-31T13:00:00.000Z", "2025-12-31T13:00:00.000Z", "2026-12-31T13:00:00.000Z"])
+    for (const ms of [-1, 0, 1]) {
+      const at = new Date(Date.parse(cut) + ms).toISOString();
+      insert.run(HERE.lat + ms * 0.01, HERE.lng, "active", null, at, at, 0);
+    }
+  const every = await allSpots(db);
+  let same = true, detail = "";
+  const fail = (what) => { same = false; detail ||= what; };
+  let capBit = false;
+  for (const now of ["2026-10-15T00:00:00Z", "2026-12-05T00:00:00Z", "2027-01-10T00:00:00Z"].map((t) => new Date(t)))
+    for (const rules of [RULES, { ...RULES, keepSeasons: 1 }, { ...RULES, keepSeasons: 3 }]) {
+      const cut = knownCut(now, rules), when = `${now.toISOString()} keep ${rules.keepSeasons}`;
+      const sorted = (rows) => JSON.stringify(rows.map((r) => JSON.stringify(r)).sort());
+      if (sorted(JSON.parse(await mapSpotsJson(db, cut, now))) !== sorted(every.filter((s) => isKnown(s, now, rules)).map(forMap))) fail(`map, ${when}`);
+      const season = inSeason(now, rules), admin = JSON.parse(await adminSpotsJson(db, cut, season));
+      const byId = new Map(admin.map((s) => [s.id, s]));
+      if (admin.length !== every.length || !every.every((s) => byId.get(s.id)?.known === (isKnown(s, now, rules) ? 1 : 0)
+        && byId.get(s.id).live === (isLive(s, now, rules) ? 1 : 0))) fail(`admin flags, ${when}`);
+      if (!admin.every((s, i) => i === 0 || admin[i - 1].last_report >= s.last_report)) fail(`admin order, ${when}`);
+      for (const cap of [MAX_SPOTS, 25]) {
+        const inBox = every.filter((s) => Math.abs(s.lat - HERE.lat) <= 3 && Math.abs(s.lng - HERE.lng) <= 3);
+        // The route asks only in season, so the query leaves the season to it.
+        const want = liveSpots(inBox, now, { ...rules, seasonMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] }, HERE, cap).map(forKaroo);
+        const got = JSON.parse(await karooSpotsJson(db, HERE, 3, cut, now, cap));
+        if (sorted(got) !== sorted(want)) fail(`karoo, cap ${cap}, ${when}`);
+        const flat = (r) => (r.lat - HERE.lat) ** 2 + ((r.lng - HERE.lng) * Math.cos((HERE.lat * Math.PI) / 180)) ** 2;
+        if (!got.every((r, i) => i === 0 || flat(got[i - 1]) <= flat(r) + 1e-9)) fail(`karoo order, cap ${cap}, ${when}`);
+        if (cap === 25 && got.length === 25) capBit = true;
+      }
+    }
+  check("the map, admin and Karoo JSON from the database equal the rules on 600 mixed spots", same, detail);
+  check("the Karoo cap bites in at least one case", capBit);
 }
 
 console.log("what the Karoo and the map are sent");

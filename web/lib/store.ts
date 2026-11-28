@@ -3,7 +3,7 @@
 
 import {
   confirmsHeld, haversineM, localYearMonth,
-  type SwoopReport, type SwoopRules, type SwoopSource, type SwoopSpot,
+  MAX_SPOTS, offsetSpan, type KnownCut, type OffsetSpan, type SwoopReport, type SwoopRules, type SwoopSource, type SwoopSpot,
 } from "./swoop-core.ts";
 
 type Stmt = {
@@ -77,12 +77,73 @@ export async function allSpots(db: Db): Promise<SwoopSpot[]> {
   return (await db.prepare(`SELECT ${SPOT_COLS} FROM spots`).all<SwoopSpot>()).results;
 }
 
-// Spots that aren't removed inside a box around a position. The Karoo only
-// needs the ones near it, and the box keeps the read small.
-export async function spotsNear(db: Db, at: { lat: number; lng: number }, boxDeg: number): Promise<SwoopSpot[]> {
-  return (await db.prepare(
-    `SELECT ${SPOT_COLS} FROM spots WHERE status != 'removed' AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?`,
-  ).bind(at.lat - boxDeg, at.lat + boxDeg, at.lng - boxDeg, at.lng + boxDeg).all<SwoopSpot>()).results;
+// isKnown as SQL, so the database hands back only the spots the map shows.
+// Binds the cut's year, then its since. tools/check.mjs holds the two equal.
+const KNOWN_SQL = "status != 'removed' AND NOT (status = 'quiet' AND COALESCE(quiet_season, 0) = ?) AND last_report >= ?";
+
+// SQL for the local day of a stored moment, given the zone's offsets over the
+// span the spots can fall in. Its binds go where the SQL sits.
+function localDaySql(col: string, span: OffsetSpan): { sql: string; binds: unknown[] } {
+  const mod = (m: number) => `${m >= 0 ? "+" : ""}${m} minutes`;
+  if (!span.changes.length) return { sql: `date(${col}, ?)`, binds: [mod(span.first)] };
+  const binds: unknown[] = [];
+  let sql = "CASE";
+  let before = span.first;
+  for (const c of span.changes) { sql += ` WHEN ${col} < ? THEN ?`; binds.push(c.at, mod(before)); before = c.minutes; }
+  return { sql: `date(${col}, ${sql} ELSE ? END)`, binds: [...binds, mod(before)] };
+}
+
+// The offsets for every spot that can be known: from the oldest season that
+// counts to a day past now, the furthest ahead a report may be dated.
+function knownSpan(cut: KnownCut, now: Date): OffsetSpan {
+  return offsetSpan(Date.parse(cut.since), now.getTime() + 2 * 86_400_000);
+}
+
+// The answers below are built by the database as one JSON text, because a
+// request may use only 10 ms of CPU and thousands of spots handled one at a
+// time in the code take more. tools/check.mjs holds each one equal to the
+// rules in swoop-core.ts (forMap, forKaroo, liveSpots, isKnown).
+
+// The public map's spots, as forMap writes them: known ones only.
+export async function mapSpotsJson(db: Db, cut: KnownCut, now: Date): Promise<string> {
+  const day = localDaySql("last_report", knownSpan(cut, now));
+  const row = await db.prepare(
+    `SELECT json_group_array(json_array(round(lat, 4), round(lng, 4), ${day.sql}, reports, CASE WHEN held THEN 1 ELSE 0 END)) AS j
+       FROM spots WHERE ${KNOWN_SQL}`,
+  ).bind(...day.binds, cut.year, cut.since).first<{ j: string }>();
+  return row?.j ?? "[]";
+}
+
+// What a Karoo is sent, as forKaroo writes it: the live spots nearest a
+// position, at most cap of them, nearest first. Distance here is flat-earth
+// with longitude squeezed for the latitude, which agrees with the true
+// distance closely enough at the size of a Karoo's box.
+export async function karooSpotsJson(
+  db: Db, at: { lat: number; lng: number }, boxDeg: number, cut: KnownCut, now: Date, cap = MAX_SPOTS,
+): Promise<string> {
+  const day = localDaySql("last_report", knownSpan(cut, now));
+  const squeeze = Math.cos((at.lat * Math.PI) / 180) ** 2;
+  const row = await db.prepare(
+    `SELECT json_group_array(json_object('id', id, 'lat', round(lat, 5), 'lng', round(lng, 5), 'name', name,
+              'last', ${day.sql}, 'n', reports) ORDER BY d) AS j
+       FROM (SELECT *, (lat - ?) * (lat - ?) + (lng - ?) * (lng - ?) * ? AS d FROM spots
+              WHERE held = 0 AND ${KNOWN_SQL} AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?
+              ORDER BY d LIMIT ?)`,
+  ).bind(...day.binds, at.lat, at.lat, at.lng, at.lng, squeeze, cut.year, cut.since,
+    at.lat - boxDeg, at.lat + boxDeg, at.lng - boxDeg, at.lng + boxDeg, cap).first<{ j: string }>();
+  return row?.j ?? "[]";
+}
+
+// What the admin page draws: every spot, removed ones too, newest first, with
+// known and live as 1 or 0. D1 caps a value at 2 MB, about 12,000 spots here.
+export async function adminSpotsJson(db: Db, cut: KnownCut, season: boolean): Promise<string> {
+  const row = await db.prepare(
+    `SELECT json_group_array(json_object('id', id, 'lat', round(lat, 6), 'lng', round(lng, 6), 'name', name,
+              'status', status, 'last_report', last_report, 'reports', reports, 'held', held,
+              'known', k, 'live', CASE WHEN ? AND k = 1 AND held = 0 THEN 1 ELSE 0 END) ORDER BY last_report DESC) AS j
+       FROM (SELECT *, CASE WHEN ${KNOWN_SQL} THEN 1 ELSE 0 END AS k FROM spots)`,
+  ).bind(season ? 1 : 0, cut.year, cut.since).first<{ j: string }>();
+  return row?.j ?? "[]";
 }
 
 export async function spotById(db: Db, id: number): Promise<SwoopSpot | null> {

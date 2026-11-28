@@ -65,11 +65,77 @@ export function haversineM(lat1: number, lng1: number, lat2: number, lng2: numbe
 // The local year and month of a moment, in the rider's time zone: the season
 // is a local thing, and 1 August starts at local midnight.
 export function localYearMonth(when: Date | string, timeZone = TIME_ZONE): { year: number; month: number } {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "numeric" }).formatToParts(
-    typeof when === "string" ? new Date(when) : when,
-  );
-  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-  return { year: part("year"), month: part("month") };
+  const d = localClock(when, timeZone);
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+}
+
+// The map and the Karoo turn a moment into a local date for every spot, so
+// this is the hot path. Making an Intl formatter costs far more than using
+// one, so there is one per zone, and a zone's offset from UTC is worked out
+// once per UTC day. On a day the clocks change it is worked out every time.
+const DAY_MS = 86_400_000;
+const formatters = new Map<string, Intl.DateTimeFormat>();
+const dayOffsets = new Map<string, Map<number, number>>();
+
+function offsetAt(ms: number, timeZone: string): number {
+  let f = formatters.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
+    });
+    formatters.set(timeZone, f);
+  }
+  const p: Record<string, number> = {};
+  for (const x of f.formatToParts(new Date(ms))) if (x.type !== "literal") p[x.type] = Number(x.value);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(ms / 60_000) * 60_000;
+}
+
+function zoneOffset(ms: number, timeZone: string): number {
+  let days = dayOffsets.get(timeZone);
+  if (!days) dayOffsets.set(timeZone, (days = new Map()));
+  const day = Math.floor(ms / DAY_MS);
+  let off = days.get(day);
+  if (off === undefined) {
+    const a = offsetAt(day * DAY_MS, timeZone);
+    off = a === offsetAt(day * DAY_MS + DAY_MS - 1, timeZone) ? a : NaN; // NaN: the clocks change this day
+    days.set(day, off);
+  }
+  return Number.isNaN(off) ? offsetAt(ms, timeZone) : off;
+}
+
+// The zone's offset from UTC over a span of time, as the moments it changes:
+// the offset before the first change, then each change and the offset after
+// it. The database uses this to turn a stored moment into a local day itself,
+// so a request never does that once per spot. Found by checking every week
+// and narrowing each change down to the minute, which takes about a hundred
+// lookups for two years.
+export type OffsetSpan = { first: number; changes: { at: string; minutes: number }[] };
+export function offsetSpan(fromMs: number, toMs: number, timeZone = TIME_ZONE): OffsetSpan {
+  const WEEK = 7 * DAY_MS, MIN = 60_000;
+  const at = (ms: number) => offsetAt(ms, timeZone) / MIN;
+  const first = at(fromMs);
+  const changes: OffsetSpan["changes"] = [];
+  let prev = first;
+  for (let lo = fromMs; lo < toMs; lo += WEEK) {
+    const hi = Math.min(lo + WEEK, toMs);
+    if (at(hi) === prev) continue;
+    let a = lo, b = hi; // the change falls in (a, b]
+    while (b - a > MIN) {
+      const mid = Math.floor((a + b) / 2 / MIN) * MIN;
+      if (mid <= a) break;
+      if (at(mid) === prev) a = mid; else b = mid;
+    }
+    prev = at(b);
+    changes.push({ at: new Date(b).toISOString(), minutes: prev });
+  }
+  return { first, changes };
+}
+
+// A Date whose UTC fields read as the local wall clock.
+function localClock(when: Date | string, timeZone: string): Date {
+  const ms = typeof when === "string" ? Date.parse(when) : when.getTime();
+  if (!Number.isFinite(ms)) throw new RangeError(`not a date: ${String(when)}`);
+  return new Date(ms + zoneOffset(ms, timeZone));
 }
 
 export function inSeason(now: Date, rules: SwoopRules): boolean {
@@ -79,17 +145,31 @@ export function inSeason(now: Date, rules: SwoopRules): boolean {
 // Known means it belongs on the map: not removed, not marked quiet for this
 // season, and reported within keepSeasons seasons (magpies come back to the
 // same trees, so last year's spot still counts by default).
-export function isKnown(spot: SwoopSpot, now: Date, rules: SwoopRules): boolean {
+export function isKnown(spot: SwoopSpot, now: Date, rules: SwoopRules, cut = knownCut(now, rules)): boolean {
   if (spot.status === "removed") return false;
-  const year = localYearMonth(now).year;
-  if (spot.status === "quiet" && spot.quiet_season === year) return false;
-  return year - localYearMonth(spot.last_report).year < rules.keepSeasons;
+  if (spot.status === "quiet" && spot.quiet_season === cut.year) return false;
+  return spot.last_report >= cut.since;
+}
+
+// What isKnown compares against, worked out once so a list of spots, or a
+// database query, can use it: this local year, and the moment the oldest
+// season that still counts began (local midnight on 1 January). Dates are
+// stored as toISOString() gives them, so they compare as strings.
+export type KnownCut = { year: number; since: string };
+export function knownCut(now: Date, rules: SwoopRules, timeZone = TIME_ZONE): KnownCut {
+  const year = localYearMonth(now, timeZone).year;
+  const wall = Date.UTC(year - rules.keepSeasons + 1, 0, 1);
+  // Local midnight is the wall time less the offset in force then. No
+  // Australian zone changes its clocks on 1 January, so the offset either
+  // side of midnight is the same.
+  const since = wall - zoneOffset(wall - zoneOffset(wall, timeZone), timeZone);
+  return { year, since: new Date(since).toISOString() };
 }
 
 // Live means the Karoo warns for it: known, in season, and not held waiting
 // to be confirmed.
-export function isLive(spot: SwoopSpot, now: Date, rules: SwoopRules): boolean {
-  return !spot.held && inSeason(now, rules) && isKnown(spot, now, rules);
+export function isLive(spot: SwoopSpot, now: Date, rules: SwoopRules, cut = knownCut(now, rules)): boolean {
+  return !spot.held && inSeason(now, rules) && isKnown(spot, now, rules, cut);
 }
 
 // A spot made by a website report is held: it shows on the map as unconfirmed
@@ -105,7 +185,8 @@ export function confirmsHeld(spot: SwoopSpot, report: SwoopReport): boolean {
 export function liveSpots(
   spots: SwoopSpot[], now: Date, rules: SwoopRules, at?: { lat: number; lng: number }, cap = MAX_SPOTS,
 ): SwoopSpot[] {
-  const live = spots.filter((s) => isLive(s, now, rules));
+  const cut = knownCut(now, rules);
+  const live = spots.filter((s) => isLive(s, now, rules, cut));
   if (at) {
     const dist = new Map(live.map((s) => [s.id, haversineM(at.lat, at.lng, s.lat, s.lng)]));
     live.sort((a, b) => dist.get(a.id)! - dist.get(b.id)!);
@@ -134,7 +215,7 @@ export function plausibleReport(r: SwoopReport, now: Date, maxAgeDays = 60): boo
 
 // The local day of a moment, YYYY-MM-DD.
 export function localDay(when: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(new Date(when));
+  return localClock(when, TIME_ZONE).toISOString().slice(0, 10);
 }
 
 // What the Karoo is sent: short keys, positions to a metre, dates to the day.

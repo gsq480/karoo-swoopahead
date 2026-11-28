@@ -1,6 +1,6 @@
-import { json } from "../../lib/http.ts";
-import { readSettings, rulesFrom, spotsNear } from "../../lib/store.ts";
-import { forKaroo, inSeason, liveSpots } from "../../lib/swoop-core.ts";
+import { jsonWith } from "../../lib/http.ts";
+import { karooSpotsJson, readSettings, rulesFrom } from "../../lib/store.ts";
+import { inSeason, knownCut } from "../../lib/swoop-core.ts";
 
 // What a Karoo asks for: the live spots nearest it, and the values it would
 // otherwise have to hard-code. The Karoo sends its position rounded to a tenth
@@ -15,11 +15,8 @@ export async function onRequestGet({ request, env }: any): Promise<Response> {
   const settings = await readSettings(env.DB);
   const rules = rulesFrom(settings);
   const now = new Date();
-  const near = here ? await spotsNear(env.DB, here, BOX_DEG) : [];
-  return json({
-    on: inSeason(now, rules),
-    sync_min: Number(settings.sync_min),
-    months: rules.seasonMonths,
-    spots: liveSpots(near, now, rules, here).map(forKaroo),
-  });
+  // Out of season nothing is live, so there is nothing to read.
+  const on = inSeason(now, rules);
+  const spots = here && on ? await karooSpotsJson(env.DB, here, BOX_DEG, knownCut(now, rules), now) : "[]";
+  return jsonWith({ on, sync_min: Number(settings.sync_min), months: rules.seasonMonths }, "spots", spots);
 }

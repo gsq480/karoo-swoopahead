@@ -1,6 +1,6 @@
-import { json } from "../../lib/http.ts";
-import { allSpots, readSettings, rulesFrom } from "../../lib/store.ts";
-import { forMap, inSeason, isKnown } from "../../lib/swoop-core.ts";
+import { jsonWith } from "../../lib/http.ts";
+import { mapSpotsJson, readSettings, rulesFrom } from "../../lib/store.ts";
+import { inSeason, knownCut } from "../../lib/swoop-core.ts";
 
 // Everything the website's map needs. Spots are shown all year, whether or not
 // it is the season: position to about 10 m, the day of the last report and the
@@ -9,12 +9,10 @@ export async function onRequestGet({ env }: any): Promise<Response> {
   const settings = await readSettings(env.DB);
   const rules = rulesFrom(settings);
   const now = new Date();
-  const spots = (await allSpots(env.DB)).filter((s) => isKnown(s, now, rules));
-  return json({
+  return jsonWith({
     season: inSeason(now, rules),
     months: rules.seasonMonths,
     tip_url: settings.tip_url || null,
     human_check_key: env.TURNSTILE_SITE_KEY ?? null,
-    spots: spots.map(forMap),
-  }, 200, { "Cache-Control": "public, max-age=120" });
+  }, "spots", await mapSpotsJson(env.DB, knownCut(now, rules), now), 200, { "Cache-Control": "public, max-age=120" });
 }

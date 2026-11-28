@@ -7,6 +7,17 @@ export function json(body: unknown, status = 200, headers: Record<string, string
   });
 }
 
+// json(), with one key's value already JSON text (built by the database), so
+// a long list is never parsed and written out again by the code.
+export function jsonWith(body: Record<string, unknown>, key: string, raw: string, status = 200, headers: Record<string, string> = {}): Response {
+  const head = JSON.stringify(body);
+  const text = head === "{}" ? `{${JSON.stringify(key)}:${raw}}` : `${head.slice(0, -1)},${JSON.stringify(key)}:${raw}}`;
+  return new Response(text, {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers },
+  });
+}
+
 async function sha256Hex(text: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");

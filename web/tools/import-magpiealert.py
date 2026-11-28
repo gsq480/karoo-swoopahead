@@ -1,4 +1,4 @@
-"""Send Magpie Alert's reports to Swoop Ahead's import route, 8 at a time.
+"""Send Magpie Alert's reports to Swoop Ahead's import route, 2 at a time.
 
     python3 tools/import-magpiealert.py ~/magpie/magpie_geocoded.csv              # live service
     python3 tools/import-magpiealert.py FILE --base http://127.0.0.1:8788 --limit 20 # a local test
@@ -7,6 +7,9 @@ The CSV comes from ~/magpie (magpie_fetcher.py, then geocode.py). Each report's
 uid is magpiealert-<attack id>, so a rerun counts nothing twice. The admin
 passphrase is read from the Mac's Keychain (swoopahead-admin-passphrase) and
 never printed. Each new spot is named by street and suburb, with no house number.
+
+The route takes up to 8 at once, but 8 costs Cloudflare's free plan 11 to 41 ms
+of CPU against a 10 ms limit, so the default is 2. --batch changes it.
 """
 import argparse
 import csv
@@ -20,7 +23,7 @@ import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-BATCH = 8  # the import route's limit
+MAX_BATCH = 8  # the import route's limit
 SYDNEY = ZoneInfo("Australia/Sydney")
 
 
@@ -76,6 +79,8 @@ def main():
     ap.add_argument("csv")
     ap.add_argument("--base", default="https://swoopahead.pages.dev")
     ap.add_argument("--limit", type=int, help="send only the first N reports")
+    ap.add_argument("--batch", type=int, default=2, choices=range(1, MAX_BATCH + 1),
+                    metavar=f"1-{MAX_BATCH}", help="reports per request (default 2)")
     args = ap.parse_args()
 
     rows = list(csv.DictReader(open(args.csv, encoding="utf-8-sig")))
@@ -90,12 +95,13 @@ def main():
 
     key = passphrase()
     totals = {"added": 0, "repeats": 0, "refused": 0, "new_spots": 0}
-    for i in range(0, len(reports), BATCH):
-        result = send(args.base, key, reports[i:i + BATCH])
+    batch, every = args.batch, max(1, 200 // args.batch)
+    for i in range(0, len(reports), batch):
+        result = send(args.base, key, reports[i:i + batch])
         for k in totals:
             totals[k] += result.get(k, 0)
-        if (i // BATCH) % 25 == 0:
-            print(f"[{i + BATCH}/{len(reports)}] {totals}", flush=True)
+        if (i // batch) % every == 0:
+            print(f"[{min(i + batch, len(reports))}/{len(reports)}] {totals}", flush=True)
         time.sleep(0.2)
     print(f"Done, {len(reports)} sent: {totals}", flush=True)
 
