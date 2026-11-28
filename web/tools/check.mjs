@@ -201,11 +201,17 @@ console.log("the database picks what the rules pick");
       const cut = knownCut(now, rules), when = `${now.toISOString()} keep ${rules.keepSeasons}`;
       const sorted = (rows) => JSON.stringify(rows.map((r) => JSON.stringify(r)).sort());
       if (sorted(JSON.parse(await mapSpotsJson(db, cut, now))) !== sorted(every.filter((s) => isKnown(s, now, rules)).map(forMap))) fail(`map, ${when}`);
-      const season = inSeason(now, rules), admin = JSON.parse(await adminSpotsJson(db, cut, season));
+      const season = inSeason(now, rules);
+      const admin = JSON.parse(await adminSpotsJson(db, cut, season)).map(([id, lat, lng, name, status, last_report, reports, held, known, live]) =>
+        ({ id, lat, lng, name, status, last_report, reports, held, known, live }));
       const byId = new Map(admin.map((s) => [s.id, s]));
       if (admin.length !== every.length || !every.every((s) => byId.get(s.id)?.known === (isKnown(s, now, rules) ? 1 : 0)
         && byId.get(s.id).live === (isLive(s, now, rules) ? 1 : 0))) fail(`admin flags, ${when}`);
       if (!admin.every((s, i) => i === 0 || admin[i - 1].last_report >= s.last_report)) fail(`admin order, ${when}`);
+      const r5 = (x) => Math.round(x * 1e5) / 1e5;
+      if (!every.every((s) => { const a = byId.get(s.id); return a.lat === r5(s.lat) && a.lng === r5(s.lng) && a.name === s.name
+        && a.status === s.status && a.last_report === s.last_report.slice(0, 10) && a.reports === s.reports && a.held === s.held; }))
+        fail(`admin fields, ${when}`);
       for (const cap of [MAX_SPOTS, 25]) {
         const inBox = every.filter((s) => Math.abs(s.lat - HERE.lat) <= 3 && Math.abs(s.lng - HERE.lng) <= 3);
         // The route asks only in season, so the query leaves the season to it.

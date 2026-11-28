@@ -134,13 +134,14 @@ export async function karooSpotsJson(
   return row?.j ?? "[]";
 }
 
-// What the admin page draws: every spot, removed ones too, newest first, with
-// known and live as 1 or 0. D1 caps a value at 2 MB, about 12,000 spots here.
+// What the admin page draws: every spot, removed ones too, newest first, as
+// [id, lat, lng, name, status, last report's UTC day, reports, held, known,
+// live], the last three 1 or 0. Arrays, not objects, because the Worker's CPU
+// grows with the reply's size. D1 caps a value at 2 MB, about 25,000 spots.
 export async function adminSpotsJson(db: Db, cut: KnownCut, season: boolean): Promise<string> {
   const row = await db.prepare(
-    `SELECT json_group_array(json_object('id', id, 'lat', round(lat, 6), 'lng', round(lng, 6), 'name', name,
-              'status', status, 'last_report', last_report, 'reports', reports, 'held', held,
-              'known', k, 'live', CASE WHEN ? AND k = 1 AND held = 0 THEN 1 ELSE 0 END) ORDER BY last_report DESC) AS j
+    `SELECT json_group_array(json_array(id, round(lat, 5), round(lng, 5), name, status, substr(last_report, 1, 10),
+              reports, held, k, CASE WHEN ? AND k = 1 AND held = 0 THEN 1 ELSE 0 END) ORDER BY last_report DESC) AS j
        FROM (SELECT *, CASE WHEN ${KNOWN_SQL} THEN 1 ELSE 0 END AS k FROM spots)`,
   ).bind(season ? 1 : 0, cut.year, cut.since).first<{ j: string }>();
   return row?.j ?? "[]";
