@@ -19,12 +19,13 @@ import { DatabaseSync } from "node:sqlite";
 import { jsonWith } from "../lib/http.ts";
 
 import {
-  confirmsHeld, forKaroo, forMap, haversineM, inAustralia, inSeason, isKnown, isLive, knownCut, liveSpots, localDay,
-  localYearMonth, offsetSpan, plausibleReport, validReport, MAX_SPOTS,
+  aggressiveSpots, confirmsHeld, forKaroo, forMap, grade, gradeCut, haversineM, inAustralia, inSeason, isKnown, isLive, knownCut,
+  liveSpots, localDay, localYearMonth, mostlyDoing, offsetSpan, plausibleReport, seasonStart, validReport, MAX_SPOTS,
 } from "../lib/swoop-core.ts";
 import {
-  DEFAULTS, addReport, adminSpotsJson, allSpots, approveSpot, karooSpotsJson, mapSpotsJson, quietSpot, readSettings, removeReport,
-  removeSource, removeSpot, renameSpot, rulesFrom, settingProblem, sourceCounts, wakeSpot, withinLimit, writeSetting,
+  CHOICES, DEFAULTS, addReport, adminSpotsJson, allSpots, approveSpot, karooSpotsJson, mapSpotsJson, quietSpot, readSettings,
+  removeReport, removeSource, removeSpot, renameSpot, rulesFrom, settingProblem, settingsProblem, sourceCounts, wakeSpot,
+  withinLimit, writeSetting,
 } from "../lib/store.ts";
 
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -59,7 +60,10 @@ function freshDb() {
   return { db: d1(sqlite), sqlite };
 }
 
-const RULES = { alerts: true, seasonMonths: [8, 9, 10, 11], keepSeasons: 2, mergeM: 150 };
+// warnFor all, so the older checks of what is live are about the season and
+// the keep-seasons rule alone; "grades" checks the grading.
+const RULES = { alerts: true, seasonMonths: [8, 9, 10, 11], keepSeasons: 2, mergeM: 150, activeDays: 14, maybeDays: 42, warnFor: "all" };
+const cuts = (now, rules) => { const cut = knownCut(now, rules); return [cut, gradeCut(now, rules, cut)]; };
 const HERE = { lat: -35.3, lng: 149.1 }; // central Canberra
 const north = (m) => ({ lat: HERE.lat + m / 111_320, lng: HERE.lng });
 const tap = (uid, pos, at, extra = {}) => ({ install: "install-1", ...pos, at, source: "karoo", uid, ...extra });
@@ -106,7 +110,7 @@ console.log("reports and spots");
   const now = new Date("2026-10-15T00:00:00Z");
   await removeSpot(db, first.spot.id);
   check("a removed spot is not live", !isLive((await allSpots(db)).find((s) => s.id === first.spot.id), now, RULES));
-  check("a removed spot is not sent to a Karoo", !JSON.parse(await karooSpotsJson(db, HERE, 3, knownCut(now, RULES), now)).some((s) => s.id === first.spot.id));
+  check("a removed spot is not sent to a Karoo", !JSON.parse(await karooSpotsJson(db, HERE, 3, ...cuts(now, RULES), now)).some((s) => s.id === first.spot.id));
   const back = await addReport(db, tap("tap-aaaaaaa6", HERE, "2026-10-14T22:00:00Z"), RULES.mergeM);
   check("a fresh report brings a removed spot back", back.spot.id === first.spot.id && back.spot.status === "active" && !back.created);
 
@@ -117,7 +121,7 @@ console.log("reports and spots");
   await wakeSpot(db, far.spot.id);
   check("wake makes it live again", isLive((await allSpots(db)).find((s) => s.id === far.spot.id), now, RULES));
 
-  check("a spot 500 km away is outside a Karoo's box", !JSON.parse(await karooSpotsJson(db, { lat: HERE.lat + 4.5, lng: HERE.lng }, 3, knownCut(now, RULES), now)).length);
+  check("a spot 500 km away is outside a Karoo's box", !JSON.parse(await karooSpotsJson(db, { lat: HERE.lat + 4.5, lng: HERE.lng }, 3, ...cuts(now, RULES), now)).length);
 }
 
 console.log("what counts as live");
@@ -178,53 +182,136 @@ console.log("the database picks what the rules pick");
   let seed = 7;
   const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const pick = (xs) => xs[Math.floor(rand() * xs.length)];
+  const NOWS = ["2026-08-20T00:00:00Z", "2026-09-30T00:00:00Z", "2026-10-15T00:00:00Z", "2026-12-05T00:00:00Z", "2027-01-10T00:00:00Z"]
+    .map((t) => new Date(t));
+  const RULESETS = [RULES, { ...RULES, keepSeasons: 1 }, { ...RULES, keepSeasons: 3 },
+    { ...RULES, warnFor: "active", activeDays: 7, maybeDays: 28 }, { ...RULES, warnFor: "maybe", activeDays: 21, maybeDays: 84 },
+    { ...RULES, warnFor: "maybe", seasonMonths: [11, 12, 1] }];
   const edge = Date.parse("2024-12-31T13:00:00.000Z");
   const insert = sqlite.prepare(`INSERT INTO spots (lat, lng, name, status, quiet_season, first_report, last_report, reports, held)
     VALUES (?, ?, NULL, ?, ?, ?, ?, 1, ?)`);
+  const addSpot = (lat, lng, status, quiet, at, held) => Number(insert.run(lat, lng, status, quiet, at, at, held).lastInsertRowid);
+  const from = Date.parse("2023-06-01T00:00:00Z"), to = NOWS.at(-1).getTime();
   for (let i = 0; i < 600; i++) {
-    const at = new Date(rand() < 0.2 ? edge + Math.round((rand() - 0.5) * 4000) : Date.parse("2023-06-01T00:00:00Z") + rand() * 4 * 365 * 86_400_000).toISOString();
-    insert.run(HERE.lat + (rand() - 0.5) * 8, HERE.lng + (rand() - 0.5) * 8, pick(["active", "active", "quiet", "removed"]),
-      pick([null, 2025, 2026]), at, at, rand() < 0.2 ? 1 : 0);
+    const at = new Date(rand() < 0.2 ? edge + Math.round((rand() - 0.5) * 4000) : from + rand() * (to - from)).toISOString();
+    addSpot(HERE.lat + (rand() - 0.5) * 8, HERE.lng + (rand() - 0.5) * 8, pick(["active", "active", "quiet", "removed"]),
+      pick([null, 2025, 2026]), at, rand() < 0.2 ? 1 : 0);
   }
   // Spots on each cut the tests use, to the millisecond, and either side.
-  for (const cut of ["2023-12-31T13:00:00.000Z", "2024-12-31T13:00:00.000Z", "2025-12-31T13:00:00.000Z", "2026-12-31T13:00:00.000Z"])
+  const edges = ["2023-12-31T13:00:00.000Z", "2024-12-31T13:00:00.000Z", "2025-12-31T13:00:00.000Z", "2026-12-31T13:00:00.000Z"];
+  for (const now of NOWS) for (const rules of RULESETS) { const g = gradeCut(now, rules); edges.push(g.active, g.maybe, g.aggressive, g.warn); }
+  const boundary = [];
+  for (const cut of new Set(edges))
     for (const ms of [-1, 0, 1]) {
       const at = new Date(Date.parse(cut) + ms).toISOString();
-      insert.run(HERE.lat + ms * 0.01, HERE.lng, "active", null, at, at, 0);
+      // In a line north, 78 m apart, so no two are the same distance away.
+      boundary.push([addSpot(HERE.lat + 0.001 + boundary.length * 0.0007, HERE.lng, "active", null, at, 0), at]);
     }
-  const every = await allSpots(db);
-  let same = true, detail = "";
+  // Reports behind the spots, for the aggressive flag and what people were
+  // doing: random ones, and an aggressive one on every cut too.
+  const addRow = sqlite.prepare(`INSERT INTO reports (spot_id, lat, lng, at, source, uid, activity, aggressive)
+    VALUES (?, 0, 0, ?, 'karoo', ?, ?, ?)`);
+  let uid = 0;
+  const ids = sqlite.prepare("SELECT id FROM spots").all().map((r) => r.id);
+  for (const id of ids)
+    for (let k = Math.floor(rand() * 4); k > 0; k--) {
+      const at = new Date(Date.parse("2025-06-01T00:00:00Z") + rand() * 2 * 365 * 86_400_000).toISOString();
+      addRow.run(id, at, `r-${++uid}`, pick([null, "cycling", "walking", "running", "other"]), rand() < 0.3 ? 1 : 0);
+    }
+  for (const [id, at] of boundary) addRow.run(id, at, `r-${++uid}`, pick(["cycling", "walking"]), 1);
+  const reports = sqlite.prepare("SELECT spot_id, at, activity, aggressive FROM reports").all();
+  const doing = new Map();
+  for (const r of reports) doing.set(r.spot_id, [...(doing.get(r.spot_id) ?? []), r.activity]);
+  const doingOf = (id) => mostlyDoing(doing.get(id) ?? []);
+
+  let same = true, detail = "", runs = 0;
   const fail = (what) => { same = false; detail ||= what; };
   let capBit = false;
-  for (const now of ["2026-10-15T00:00:00Z", "2026-12-05T00:00:00Z", "2027-01-10T00:00:00Z"].map((t) => new Date(t)))
-    for (const rules of [RULES, { ...RULES, keepSeasons: 1 }, { ...RULES, keepSeasons: 3 }]) {
-      const cut = knownCut(now, rules), when = `${now.toISOString()} keep ${rules.keepSeasons}`;
+  const seen = { a: 0, m: 0, q: 0, ag: 0, notAg: 0, early: 0 };
+  // Latest "now" first. Before each, spots dated more than a day after it go:
+  // a report can't be dated further ahead, so the query's clock-change
+  // offsets stop there.
+  for (const now of [...NOWS].reverse()) {
+    const ahead = new Date(now.getTime() + 86_400_000).toISOString();
+    sqlite.prepare("DELETE FROM spots WHERE last_report > ?").run(ahead);
+    const every = await allSpots(db);
+    for (const rules of RULESETS) {
+      const cut = knownCut(now, rules), g = gradeCut(now, rules, cut), aggr = aggressiveSpots(reports.filter((r) => every.some((s) => s.id === r.spot_id)), g);
+      const when = `${now.toISOString()} ${JSON.stringify({ ...rules, alerts: undefined, mergeM: undefined })}`;
+      if (g.maybe === cut.since) seen.early++;
       const sorted = (rows) => JSON.stringify(rows.map((r) => JSON.stringify(r)).sort());
-      if (sorted(JSON.parse(await mapSpotsJson(db, cut, now))) !== sorted(every.filter((s) => isKnown(s, now, rules)).map(forMap))) fail(`map, ${when}`);
+      const map = JSON.parse(await mapSpotsJson(db, cut, g, now));
+      if (sorted(map) !== sorted(every.filter((s) => isKnown(s, now, rules)).map((s) => forMap(s, g, aggr.has(s.id), doingOf(s.id))))) fail(`map, ${when}`);
+      for (const m of map) { seen[m[5]]++; if (m[6]) seen.ag++; else seen.notAg++; }
       const season = inSeason(now, rules);
-      const admin = JSON.parse(await adminSpotsJson(db, cut, season)).map(([id, lat, lng, name, status, last_report, reports, held, known, live]) =>
-        ({ id, lat, lng, name, status, last_report, reports, held, known, live }));
+      const admin = JSON.parse(await adminSpotsJson(db, cut, g, season)).map(([id, lat, lng, name, status, last_report, reports, held, known, live, gr, ag]) =>
+        ({ id, lat, lng, name, status, last_report, reports, held, known, live, gr, ag }));
       const byId = new Map(admin.map((s) => [s.id, s]));
       if (admin.length !== every.length || !every.every((s) => byId.get(s.id)?.known === (isKnown(s, now, rules) ? 1 : 0)
         && byId.get(s.id).live === (isLive(s, now, rules) ? 1 : 0))) fail(`admin flags, ${when}`);
+      if (!every.every((s) => byId.get(s.id).gr === grade(s, g) && byId.get(s.id).ag === (aggr.has(s.id) ? 1 : 0))) fail(`admin grade, ${when}`);
       if (!admin.every((s, i) => i === 0 || admin[i - 1].last_report >= s.last_report)) fail(`admin order, ${when}`);
       const r5 = (x) => Math.round(x * 1e5) / 1e5;
       if (!every.every((s) => { const a = byId.get(s.id); return a.lat === r5(s.lat) && a.lng === r5(s.lng) && a.name === s.name
         && a.status === s.status && a.last_report === s.last_report.slice(0, 10) && a.reports === s.reports && a.held === s.held; }))
         fail(`admin fields, ${when}`);
+      // The route asks the Karoo query only in season.
+      if (!season) continue;
+      runs++;
       for (const cap of [MAX_SPOTS, 25]) {
         const inBox = every.filter((s) => Math.abs(s.lat - HERE.lat) <= 3 && Math.abs(s.lng - HERE.lng) <= 3);
-        // The route asks only in season, so the query leaves the season to it.
-        const want = liveSpots(inBox, now, { ...rules, seasonMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] }, HERE, cap).map(forKaroo);
-        const got = JSON.parse(await karooSpotsJson(db, HERE, 3, cut, now, cap));
+        const want = liveSpots(inBox, now, rules, HERE, cap).map((s) => forKaroo(s, g, aggr.has(s.id)));
+        const got = JSON.parse(await karooSpotsJson(db, HERE, 3, cut, g, now, cap));
         if (sorted(got) !== sorted(want)) fail(`karoo, cap ${cap}, ${when}`);
         const flat = (r) => (r.lat - HERE.lat) ** 2 + ((r.lng - HERE.lng) * Math.cos((HERE.lat * Math.PI) / 180)) ** 2;
         if (!got.every((r, i) => i === 0 || flat(got[i - 1]) <= flat(r) + 1e-9)) fail(`karoo order, cap ${cap}, ${when}`);
         if (cap === 25 && got.length === 25) capBit = true;
       }
     }
-  check("the map, admin and Karoo JSON from the database equal the rules on 600 mixed spots", same, detail);
+  }
+  check(`the map, admin and Karoo JSON from the database equal the rules on ${ids.length} mixed spots`, same, detail);
   check("the Karoo cap bites in at least one case", capBit);
+  check("the comparison covers every grade, both flags and the early season",
+    seen.a && seen.m && seen.q && seen.ag && seen.notAg && seen.early && runs >= 10, JSON.stringify({ ...seen, runs }));
+}
+
+console.log("grades");
+{
+  const R = { ...RULES, warnFor: "maybe" };
+  const spot = (last, extra = {}) => ({ id: 1, lat: HERE.lat, lng: HERE.lng, name: null, status: "active",
+    quiet_season: null, first_report: last, last_report: last, reports: 1, held: 0, ...extra });
+  const oct15 = new Date("2026-10-15T00:00:00Z"), g = gradeCut(oct15, R);
+  check("reported 10 days ago: active", grade(spot("2026-10-05T00:00:00Z"), g) === "a");
+  check("reported 30 days ago: maybe", grade(spot("2026-09-15T00:00:00Z"), g) === "m");
+  check("reported 60 days ago: quiet", grade(spot("2026-08-16T00:00:00Z"), g) === "q");
+  check("reported last season, mid-season: quiet, and warns nobody under warn_for maybe",
+    grade(spot("2025-10-01T00:00:00Z"), g) === "q" && !isLive(spot("2025-10-01T00:00:00Z"), oct15, R));
+  const aug20 = new Date("2026-08-20T00:00:00Z"), early = gradeCut(aug20, R);
+  check("early in the season, last season's spot is maybe and warns",
+    grade(spot("2025-10-01T00:00:00Z"), early) === "m" && isLive(spot("2025-10-01T00:00:00Z"), aug20, R));
+  check("early in the season, a spot too old to keep still does not warn", !isLive(spot("2024-10-01T00:00:00Z"), aug20, R));
+  const sep20 = new Date("2026-09-20T00:00:00Z");
+  check("the early season ends maybe_days after it starts",
+    grade(spot("2025-10-01T00:00:00Z"), gradeCut(new Date("2026-09-11T00:00:00Z"), R)) === "m"
+    && grade(spot("2025-10-01T00:00:00Z"), gradeCut(sep20, R)) === "q");
+  check("warn_for active warns only active spots",
+    isLive(spot("2026-10-05T00:00:00Z"), oct15, { ...R, warnFor: "active" }) && !isLive(spot("2026-09-15T00:00:00Z"), oct15, { ...R, warnFor: "active" }));
+  check("warn_for all warns a quiet spot", isLive(spot("2025-10-01T00:00:00Z"), oct15, { ...R, warnFor: "all" }));
+  check("the season starts at local midnight on 1 August", seasonStart(oct15, R) === "2026-07-31T14:00:00.000Z");
+  check("a season over the new year started last November",
+    seasonStart(new Date("2027-01-10T00:00:00Z"), { ...R, seasonMonths: [11, 12, 1] }) === "2026-10-31T13:00:00.000Z");
+  check("no season start out of season, or with every month a season month",
+    seasonStart(new Date("2026-12-05T00:00:00Z"), R) === null
+    && seasonStart(oct15, { ...R, seasonMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] }) === null);
+  const rep = (spot_id, at, aggressive) => ({ spot_id, at, aggressive });
+  const ag = aggressiveSpots([rep(1, "2026-08-05T00:00:00Z", 1), rep(2, "2026-07-20T00:00:00Z", 1), rep(3, "2026-10-01T00:00:00Z", 0)], g);
+  check("an aggressive report this season flags the spot; one before the season, or a plain one, does not",
+    ag.has(1) && !ag.has(2) && !ag.has(3));
+  check("early in the season, last season's aggressive report still flags the spot",
+    aggressiveSpots([rep(2, "2025-09-20T00:00:00Z", 1)], early).has(2));
+  check("most reporters cycling: c", mostlyDoing(["cycling", "walking", "cycling", null]) === "c");
+  check("a tie goes to the first in the alphabet, and none said is null",
+    mostlyDoing(["walking", "cycling"]) === "c" && mostlyDoing([null, undefined]) === null);
 }
 
 console.log("what the Karoo and the map are sent");
@@ -233,20 +320,22 @@ console.log("what the Karoo and the map are sent");
     id: i + 1, ...north(i * 200), name: null, status: "active", quiet_season: null,
     first_report: "2026-10-01T00:00:00Z", last_report: "2026-10-01T00:00:00Z", reports: 1,
   }));
-  const now = new Date("2026-10-15T00:00:00Z");
+  const now = new Date("2026-10-15T00:00:00Z"), g = gradeCut(now, RULES);
   const sent = liveSpots(many, now, RULES, north(10_000));
   check(`capped at ${MAX_SPOTS}`, sent.length === MAX_SPOTS);
   check("nearest first", sent[0].id === 51, `first is ${sent[0].id}`);
   check("no farther spot ahead of a nearer one", sent.every((s, i) => i === 0 ||
     haversineM(north(10_000).lat, HERE.lng, s.lat, s.lng) >= haversineM(north(10_000).lat, HERE.lng, sent[i - 1].lat, sent[i - 1].lng)));
   const bytes = Buffer.byteLength(JSON.stringify({ on: true, sync_min: 30, months: [8, 9, 10, 11],
-    spots: sent.map((s) => forKaroo({ ...s, name: "A fairly long spot name, forty chars" })) }));
+    spots: sent.map((s) => forKaroo({ ...s, name: "A fairly long spot name, forty chars" }, g, true)) }));
   check("a full answer fits the Karoo relay's 100 KB", bytes < 100_000, `${bytes} bytes`);
-  const k = forKaroo({ ...many[0], lat: -35.3012345678, last_report: "2026-11-02T20:00:00Z" });
-  check("to a Karoo: positions to five places, dates to the local day", k.lat === -35.30123 && k.last === "2026-11-03");
-  const m = forMap({ ...many[0], lat: -35.3012345678, lng: 149.1054321, last_report: "2026-11-02T20:00:00Z", reports: 3 });
-  check("to the map: positions to four places, the day, the count",
-    m[0] === -35.3012 && m[1] === 149.1054 && m[2] === "2026-11-03" && m[3] === 3 && m[4] === 0 && m.length === 5);
+  const k = forKaroo({ ...many[0], lat: -35.3012345678, last_report: "2026-11-02T20:00:00Z" }, g, true);
+  check("to a Karoo: positions to five places, dates to the local day, the grade, aggressive",
+    k.lat === -35.30123 && k.last === "2026-11-03" && k.g === "a" && k.ag === 1);
+  const m = forMap({ ...many[0], lat: -35.3012345678, lng: 149.1054321, last_report: "2026-11-02T20:00:00Z", reports: 3 }, g, false, "c");
+  check("to the map: positions to four places, the day, the count, held, grade, aggressive, doing",
+    m[0] === -35.3012 && m[1] === 149.1054 && m[2] === "2026-11-03" && m[3] === 3 && m[4] === 0 && m[5] === "a" && m[6] === 0
+    && m[7] === "c" && m.length === 8);
 }
 
 console.log("bad reports");
@@ -276,7 +365,7 @@ console.log("website reports are held, and can be taken back");
   const one = await addReport(db, web("web-aaaaaaa1", HERE, "2026-10-10T01:00:00Z"), RULES.mergeM, { hold: true, cancel: "code-1" });
   check("a website report makes a held spot", one.created && one.spot.held === 1);
   check("a held spot warns no Karoo", !isLive(one.spot, now, RULES));
-  check("a held spot is still on the map, flagged", isKnown(one.spot, now, RULES) && forMap(one.spot)[4] === 1);
+  check("a held spot is still on the map, flagged", isKnown(one.spot, now, RULES) && forMap(one.spot, gradeCut(now, RULES), false, null)[4] === 1);
   const again = await addReport(db, web("web-aaaaaaa2", north(30), "2026-10-10T05:00:00Z"), RULES.mergeM, { hold: true, cancel: "code-2" });
   check("a second website report the same day does not confirm it", again.spot.held === 1 && again.spot.reports === 2);
   const later = await addReport(db, web("web-aaaaaaa3", north(20), "2026-10-12T05:00:00Z"), RULES.mergeM, { hold: true, cancel: "code-3" });
@@ -358,7 +447,14 @@ console.log("limits and settings");
   check("a tip link must be https", settingProblem("tip_url", "http://example.com") !== null && settingProblem("tip_url", "https://ko-fi.com/someone") === null);
   check("an unknown setting is refused", settingProblem("nonsense", "1") !== null);
   check("holding website reports is on or off", settingProblem("hold_web_reports", "maybe") !== null && settingProblem("hold_web_reports", "off") === null);
-  check("every default passes its own check", Object.entries(DEFAULTS).every(([k, v]) => settingProblem(k, v) === null));
+  check("every default passes its own check", Object.entries(DEFAULTS).every(([k, v]) => settingProblem(k, v) === null)
+    && settingsProblem(DEFAULTS) === null);
+  check("a picked setting must be one of its choices",
+    settingProblem("active_days", "10") !== null && settingProblem("warn_for", "some") !== null && settingProblem("maybe_days", "56") === null);
+  check("every choice passes its own check", Object.entries(CHOICES).every(([k, vs]) => vs.every((v) => settingProblem(k, v) === null)));
+  check("active days must be fewer than maybe days",
+    settingsProblem({ ...DEFAULTS, active_days: "28", maybe_days: "28" })?.key === "maybe_days");
+  check("the defaults read as rules", (() => { const r = rulesFrom(DEFAULTS); return r.activeDays === 14 && r.maybeDays === 42 && r.warnFor === "maybe"; })());
 }
 
 console.log(failures ? `\n${failures} FAILED` : "\nall pass");

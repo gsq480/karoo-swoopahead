@@ -7,6 +7,9 @@ The CSV comes from ~/magpie (magpie_fetcher.py, then geocode.py). Each report's
 uid is magpiealert-<attack id>, so a rerun counts nothing twice. The admin
 passphrase is read from the Mac's Keychain (swoopahead-admin-passphrase) and
 never printed. Each new spot is named by street and suburb, with no house number.
+Each report also carries what the person was doing (from the title, such as
+"Magpie attack on Cyclist") and whether the bird was aggressive (Magpie Alert's
+"Aggressive (injury)" type). The reporter's name and description are never sent.
 
 The route takes up to 8 at once, but 8 costs Cloudflare's free plan 11 to 41 ms
 of CPU against a 10 ms limit, so the default is 2. --batch changes it.
@@ -43,6 +46,15 @@ def spot_name(location):
     street = re.sub(r"^((unit|lot)\s+)?[\d/\-]+[a-z]?(-[a-z])?\s+", "", street, flags=re.I).strip()
     name = ", ".join(p for p in (street, suburb) if p)
     return name[:60] or None
+
+
+# Magpie Alert's "Magpie attack on X" -> Swoop Ahead's activity. Anything else is other.
+DOING = {"Cyclist": "cycling", "Walker": "walking", "Dog Walker": "walking", "Pram Pusher": "walking",
+         "Runner": "running"}
+
+
+def activity(title):
+    return DOING.get(re.sub(r"^Magpie attack on\s+", "", title or "").strip(), "other")
 
 
 def to_utc(local):
@@ -91,6 +103,7 @@ def main():
     reports = [{
         "lat": float(r["lat"]), "lng": float(r["lng"]), "at": to_utc(r["Date"]),
         "uid": f"magpiealert-{r['Attack ID']}", "name": spot_name(r["Location"]),
+        "activity": activity(r.get("Title")), "aggressive": r.get("Type", "").startswith("Aggressive"),
     } for r in rows]
 
     key = passphrase()

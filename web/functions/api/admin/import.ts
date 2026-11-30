@@ -1,11 +1,12 @@
 import { json } from "../../../lib/http.ts";
 import { OUTSIDE_SOURCES, addReport, readSettings, rulesFrom } from "../../../lib/store.ts";
-import { inAustralia, validReport, type SwoopReport, type SwoopSource } from "../../../lib/swoop-core.ts";
+import { ACTIVITIES, inAustralia, validReport, type SwoopReport, type SwoopSource } from "../../../lib/swoop-core.ts";
 
 // Bring in outside records a few at a time (tools/import-magpiealert.py sends
 // Magpie Alert's). Each record goes through the same door as a rider's tap, so
 // it joins a spot by the same rule, and a record sent twice counts once.
-// "source" in the body says where they came from; it defaults to datavic.
+// "source" in the body says where they came from; it defaults to datavic. A
+// record may say what the person was doing and whether the bird was aggressive.
 const MAX_AT_ONCE = 8;
 
 export async function onRequestPost({ request, env }: any): Promise<Response> {
@@ -25,6 +26,7 @@ export async function onRequestPost({ request, env }: any): Promise<Response> {
     const report: SwoopReport = {
       install: null, lat: Number(r?.lat), lng: Number(r?.lng), at: String(r?.at ?? ""),
       source, uid: String(r?.uid ?? ""), name: typeof r?.name === "string" ? r.name : null,
+      activity: ACTIVITIES.includes(r?.activity) ? r.activity : null, aggressive: r?.aggressive === true,
     };
     if (!validReport(report) || !inAustralia(report.lat, report.lng)) { refused++; continue; }
     const result = await addReport(env.DB, report, mergeM);

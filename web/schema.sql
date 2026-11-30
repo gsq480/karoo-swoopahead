@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS reports (
   uid         TEXT NOT NULL UNIQUE,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   activity    TEXT,                -- what the reporter was doing: cycling, walking, running or other
-  cancel      TEXT                 -- a website report's undo code, given only to the browser that sent it
+  cancel      TEXT,                -- a website report's undo code, given only to the browser that sent it
+  aggressive  INTEGER NOT NULL DEFAULT 0  -- 1: the reporter said the bird was aggressive
 );
 CREATE INDEX IF NOT EXISTS idx_reports_spot ON reports(spot_id, at);
 CREATE INDEX IF NOT EXISTS idx_reports_created ON reports(created_at);

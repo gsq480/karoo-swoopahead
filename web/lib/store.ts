@@ -2,8 +2,8 @@
 // part of Cloudflare D1 they use, so tools/check.mjs can hand in a stand-in.
 
 import {
-  confirmsHeld, haversineM, localYearMonth,
-  MAX_SPOTS, offsetSpan, type KnownCut, type OffsetSpan, type SwoopReport, type SwoopRules, type SwoopSource, type SwoopSpot,
+  confirmsHeld, haversineM, localYearMonth, MAX_SPOTS, offsetSpan, WARN_FOR,
+  type GradeCut, type KnownCut, type OffsetSpan, type SwoopReport, type SwoopRules, type SwoopSource, type SwoopSpot, type WarnFor,
 } from "./swoop-core.ts";
 
 type Stmt = {
@@ -26,7 +26,19 @@ export const DEFAULTS: Record<string, string> = {
   sync_min: "30",
   reports_per_hour: "12",
   hold_web_reports: "on",
+  active_days: "14",
+  maybe_days: "42",
+  warn_for: "maybe",
   tip_url: "",
+};
+
+// The values the admin page offers for the settings picked from a list.
+export const CHOICES: Record<string, string[]> = {
+  alerts: ["on", "off"],
+  hold_web_reports: ["on", "off"],
+  active_days: ["7", "14", "21", "28"],
+  maybe_days: ["28", "42", "56", "84"],
+  warn_for: WARN_FOR,
 };
 
 export async function readSettings(db: Db): Promise<Record<string, string>> {
@@ -42,9 +54,8 @@ export function settingProblem(key: string, value: string): string | null {
     const n = Number(value);
     return Number.isInteger(n) && n >= min && n <= max ? null : `a whole number from ${min} to ${max}`;
   };
+  if (key in CHOICES) return CHOICES[key].includes(value) ? null : `one of ${CHOICES[key].join(", ")}`;
   switch (key) {
-    case "alerts":
-    case "hold_web_reports": return value === "on" || value === "off" ? null : "on or off";
     case "season_months": {
       const months = value.split(",").map((m) => Number(m.trim()));
       return months.length > 0 && months.every((m) => Number.isInteger(m) && m >= 1 && m <= 12)
@@ -59,6 +70,13 @@ export function settingProblem(key: string, value: string): string | null {
   }
 }
 
+// Null when the settings make sense together, otherwise what is wrong and
+// which key to show it against.
+export function settingsProblem(s: Record<string, string>): { key: string; problem: string } | null {
+  if (Number(s.active_days) >= Number(s.maybe_days)) return { key: "maybe_days", problem: "more days than active" };
+  return null;
+}
+
 export async function writeSetting(db: Db, key: string, value: string): Promise<void> {
   await db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(key, value).run();
@@ -70,6 +88,9 @@ export function rulesFrom(s: Record<string, string>): SwoopRules {
     seasonMonths: s.season_months.split(",").map((m) => Number(m.trim())).filter((m) => m >= 1 && m <= 12),
     keepSeasons: Number(s.keep_seasons),
     mergeM: Number(s.merge_m),
+    activeDays: Number(s.active_days),
+    maybeDays: Number(s.maybe_days),
+    warnFor: (WARN_FOR.includes(s.warn_for as WarnFor) ? s.warn_for : DEFAULTS.warn_for) as WarnFor,
   };
 }
 
@@ -80,6 +101,19 @@ export async function allSpots(db: Db): Promise<SwoopSpot[]> {
 // isKnown as SQL, so the database hands back only the spots the map shows.
 // Binds the cut's year, then its since. tools/check.mjs holds the two equal.
 const KNOWN_SQL = "status != 'removed' AND NOT (status = 'quiet' AND COALESCE(quiet_season, 0) = ?) AND last_report >= ?";
+
+// grade() as SQL. Binds the grade cut's active, then its maybe.
+const GRADE_SQL = "CASE WHEN last_report >= ? THEN 'a' WHEN last_report >= ? THEN 'm' ELSE 'q' END";
+
+// aggressiveSpots() as SQL, 1 or 0 for the spot whose id is col. Binds the
+// grade cut's aggressive. The index on reports(spot_id, at) finds the rows.
+const aggressiveSql = (col: string) =>
+  `CASE WHEN EXISTS (SELECT 1 FROM reports r WHERE r.spot_id = ${col} AND r.aggressive = 1 AND r.at >= ?) THEN 1 ELSE 0 END`;
+
+// mostlyDoing() as SQL, for the spot whose id is col. No binds.
+const doingSql = (col: string) =>
+  `(SELECT substr(r.activity, 1, 1) FROM reports r WHERE r.spot_id = ${col} AND r.activity IS NOT NULL
+     GROUP BY r.activity ORDER BY COUNT(*) DESC, r.activity LIMIT 1)`;
 
 // SQL for the local day of a stored moment, given the zone's offsets over the
 // span the spots can fall in. Its binds go where the SQL sits.
@@ -102,48 +136,53 @@ function knownSpan(cut: KnownCut, now: Date): OffsetSpan {
 // The answers below are built by the database as one JSON text, because a
 // request may use only 10 ms of CPU and thousands of spots handled one at a
 // time in the code take more. tools/check.mjs holds each one equal to the
-// rules in swoop-core.ts (forMap, forKaroo, liveSpots, isKnown).
+// rules in swoop-core.ts (forMap, forKaroo, liveSpots, isKnown, grade,
+// aggressiveSpots, mostlyDoing).
 
 // The public map's spots, as forMap writes them: known ones only.
-export async function mapSpotsJson(db: Db, cut: KnownCut, now: Date): Promise<string> {
+export async function mapSpotsJson(db: Db, cut: KnownCut, g: GradeCut, now: Date): Promise<string> {
   const day = localDaySql("last_report", knownSpan(cut, now));
   const row = await db.prepare(
-    `SELECT json_group_array(json_array(round(lat, 4), round(lng, 4), ${day.sql}, reports, CASE WHEN held THEN 1 ELSE 0 END)) AS j
+    `SELECT json_group_array(json_array(round(lat, 4), round(lng, 4), ${day.sql}, reports, CASE WHEN held THEN 1 ELSE 0 END,
+              ${GRADE_SQL}, ${aggressiveSql("spots.id")}, ${doingSql("spots.id")})) AS j
        FROM spots WHERE ${KNOWN_SQL}`,
-  ).bind(...day.binds, cut.year, cut.since).first<{ j: string }>();
+  ).bind(...day.binds, g.active, g.maybe, g.aggressive, cut.year, cut.since).first<{ j: string }>();
   return row?.j ?? "[]";
 }
 
 // What a Karoo is sent, as forKaroo writes it: the live spots nearest a
-// position, at most cap of them, nearest first. Distance here is flat-earth
-// with longitude squeezed for the latitude, which agrees with the true
-// distance closely enough at the size of a Karoo's box.
+// position, at most cap of them, nearest first. Live here leaves out the
+// season, which the route checks first. Distance is flat-earth with
+// longitude squeezed for the latitude, which agrees with the true distance
+// closely enough at the size of a Karoo's box.
 export async function karooSpotsJson(
-  db: Db, at: { lat: number; lng: number }, boxDeg: number, cut: KnownCut, now: Date, cap = MAX_SPOTS,
+  db: Db, at: { lat: number; lng: number }, boxDeg: number, cut: KnownCut, g: GradeCut, now: Date, cap = MAX_SPOTS,
 ): Promise<string> {
   const day = localDaySql("last_report", knownSpan(cut, now));
   const squeeze = Math.cos((at.lat * Math.PI) / 180) ** 2;
   const row = await db.prepare(
     `SELECT json_group_array(json_object('id', id, 'lat', round(lat, 5), 'lng', round(lng, 5), 'name', name,
-              'last', ${day.sql}, 'n', reports) ORDER BY d) AS j
+              'last', ${day.sql}, 'n', reports, 'g', ${GRADE_SQL}, 'ag', ${aggressiveSql("s.id")}) ORDER BY d) AS j
        FROM (SELECT *, (lat - ?) * (lat - ?) + (lng - ?) * (lng - ?) * ? AS d FROM spots
-              WHERE held = 0 AND ${KNOWN_SQL} AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?
-              ORDER BY d LIMIT ?)`,
-  ).bind(...day.binds, at.lat, at.lat, at.lng, at.lng, squeeze, cut.year, cut.since,
+              WHERE held = 0 AND ${KNOWN_SQL} AND last_report >= ? AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?
+              ORDER BY d LIMIT ?) s`,
+  ).bind(...day.binds, g.active, g.maybe, g.aggressive, at.lat, at.lat, at.lng, at.lng, squeeze, cut.year, cut.since, g.warn,
     at.lat - boxDeg, at.lat + boxDeg, at.lng - boxDeg, at.lng + boxDeg, cap).first<{ j: string }>();
   return row?.j ?? "[]";
 }
 
 // What the admin page draws: every spot, removed ones too, newest first, as
 // [id, lat, lng, name, status, last report's UTC day, reports, held, known,
-// live], the last three 1 or 0. Arrays, not objects, because the Worker's CPU
-// grows with the reply's size. D1 caps a value at 2 MB, about 25,000 spots.
-export async function adminSpotsJson(db: Db, cut: KnownCut, season: boolean): Promise<string> {
+// live, grade, aggressive]; held, known, live and aggressive are 1 or 0.
+// Arrays, not objects, because the Worker's CPU grows with the reply's size.
+// D1 caps a value at 2 MB, about 20,000 spots.
+export async function adminSpotsJson(db: Db, cut: KnownCut, g: GradeCut, season: boolean): Promise<string> {
   const row = await db.prepare(
     `SELECT json_group_array(json_array(id, round(lat, 5), round(lng, 5), name, status, substr(last_report, 1, 10),
-              reports, held, k, CASE WHEN ? AND k = 1 AND held = 0 THEN 1 ELSE 0 END) ORDER BY last_report DESC) AS j
-       FROM (SELECT *, CASE WHEN ${KNOWN_SQL} THEN 1 ELSE 0 END AS k FROM spots)`,
-  ).bind(season ? 1 : 0, cut.year, cut.since).first<{ j: string }>();
+              reports, held, k, CASE WHEN ? AND k = 1 AND held = 0 AND last_report >= ? THEN 1 ELSE 0 END,
+              ${GRADE_SQL}, ${aggressiveSql("s.id")}) ORDER BY last_report DESC) AS j
+       FROM (SELECT *, CASE WHEN ${KNOWN_SQL} THEN 1 ELSE 0 END AS k FROM spots) s`,
+  ).bind(season ? 1 : 0, g.warn, g.active, g.maybe, g.aggressive, cut.year, cut.since).first<{ j: string }>();
   return row?.j ?? "[]";
 }
 
@@ -192,9 +231,10 @@ export async function addReport(
     ).bind(r.lat, r.lng, name, at, at, opts.hold ? 1 : 0).run()).meta.last_row_id);
   }
   await db.prepare(
-    `INSERT INTO reports (spot_id, install, lat, lng, heading_deg, at, source, uid, activity, cancel)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(spotId, r.install, r.lat, r.lng, r.headingDeg ?? null, at, r.source, r.uid, r.activity ?? null, opts.cancel ?? null).run();
+    `INSERT INTO reports (spot_id, install, lat, lng, heading_deg, at, source, uid, activity, aggressive, cancel)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(spotId, r.install, r.lat, r.lng, r.headingDeg ?? null, at, r.source, r.uid, r.activity ?? null,
+    r.aggressive ? 1 : 0, opts.cancel ?? null).run();
   return { spot: (await spotById(db, spotId))!, created: !nearest, repeat: false };
 }
 

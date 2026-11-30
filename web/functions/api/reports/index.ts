@@ -23,10 +23,13 @@ export async function onRequestPost({ request, env }: any): Promise<Response> {
     source: web ? "web" : "karoo",
     uid: String(body?.uid ?? ""),
     activity: ACTIVITIES.includes(body?.activity) ? body.activity : null,
+    aggressive: body?.aggressive === true,
   };
   const now = new Date();
   if (!plausibleReport(report, now)) return json({ error: "not a recent report in Australia" }, 400);
-  // The website's form asks the reporter to say it really happened, and what they were doing.
+  // The website's form asks the reporter to say it really happened and what
+  // they were doing. It also asks whether the bird was aggressive; a page
+  // loaded before that question existed sends nothing, which counts as no.
   if (web && (body?.confirmed !== true || !report.activity)) return json({ error: "the form is not complete" }, 400);
 
   const settings = await readSettings(env.DB);

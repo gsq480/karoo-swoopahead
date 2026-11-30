@@ -32,16 +32,27 @@ export type SwoopReport = {
   uid: string;
   name?: string | null;
   activity?: string | null;
+  aggressive?: boolean; // the reporter said the bird was aggressive
 };
 
 export const ACTIVITIES = ["cycling", "walking", "running", "other"];
+
+// Which spots warn a Karoo: only active ones, active and maybe, or every known one.
+export type WarnFor = "active" | "maybe" | "all";
+export const WARN_FOR: WarnFor[] = ["active", "maybe", "all"];
 
 export type SwoopRules = {
   alerts: boolean;
   seasonMonths: number[]; // 1 to 12, local to the rider
   keepSeasons: number;
   mergeM: number;
+  activeDays: number; // a report this recent makes a spot active
+  maybeDays: number; // this recent, maybe
+  warnFor: WarnFor;
 };
+
+// How lively a spot is: a (active), m (maybe) or q (quiet).
+export type Grade = "a" | "m" | "q";
 
 export const MAX_SPOTS = 400; // about 28 KB of JSON, under the Karoo relay's 100 KB
 export const TIME_ZONE = "Australia/Sydney";
@@ -158,18 +169,67 @@ export function isKnown(spot: SwoopSpot, now: Date, rules: SwoopRules, cut = kno
 export type KnownCut = { year: number; since: string };
 export function knownCut(now: Date, rules: SwoopRules, timeZone = TIME_ZONE): KnownCut {
   const year = localYearMonth(now, timeZone).year;
-  const wall = Date.UTC(year - rules.keepSeasons + 1, 0, 1);
-  // Local midnight is the wall time less the offset in force then. No
-  // Australian zone changes its clocks on 1 January, so the offset either
-  // side of midnight is the same.
-  const since = wall - zoneOffset(wall - zoneOffset(wall, timeZone), timeZone);
-  return { year, since: new Date(since).toISOString() };
+  return { year, since: localMidnight(Date.UTC(year - rules.keepSeasons + 1, 0, 1), timeZone) };
 }
 
-// Live means the Karoo warns for it: known, in season, and not held waiting
-// to be confirmed.
-export function isLive(spot: SwoopSpot, now: Date, rules: SwoopRules, cut = knownCut(now, rules)): boolean {
-  return !spot.held && inSeason(now, rules) && isKnown(spot, now, rules, cut);
+// Local midnight at the start of the season now in, or null out of season
+// (or when every month is a season month, so there is no start). The season
+// starts on the 1st of the earliest month in the unbroken run of season
+// months that leads up to now, so 11,12,1 in January started last November.
+export function seasonStart(now: Date, rules: SwoopRules, timeZone = TIME_ZONE): string | null {
+  let { year, month } = localYearMonth(now, timeZone);
+  if (!rules.seasonMonths.includes(month)) return null;
+  for (let steps = 0; ; steps++) {
+    if (steps === 11) return null;
+    const prev = month === 1 ? 12 : month - 1;
+    if (!rules.seasonMonths.includes(prev)) break;
+    if (prev === 12) year--;
+    month = prev;
+  }
+  return localMidnight(Date.UTC(year, month - 1, 1), timeZone);
+}
+
+// The moment a local wall-clock midnight happened, as an ISO string. The wall
+// time less the offset in force then; no Australian zone changes its clocks
+// at midnight, so the offset either side of it is the same.
+function localMidnight(wall: number, timeZone: string): string {
+  return new Date(wall - zoneOffset(wall - zoneOffset(wall, timeZone), timeZone)).toISOString();
+}
+
+// The moments grading compares a spot's last report against, worked out once
+// so a list of spots, or a database query, can use them. A spot reported
+// since active is active, since maybe is maybe, otherwise quiet.
+//
+// In the first maybeDays of a season every known spot counts as at least
+// maybe, because magpies come back to the same trees and nobody has ridden
+// past most of them yet. A report since aggressive that said the bird was
+// aggressive makes the spot aggressive: this season's reports, or the maybe
+// window's if that reaches back further. warn is the cut for warnFor.
+export type GradeCut = { active: string; maybe: string; aggressive: string; warn: string };
+export function gradeCut(now: Date, rules: SwoopRules, cut = knownCut(now, rules)): GradeCut {
+  const ago = (days: number) => new Date(now.getTime() - days * DAY_MS).toISOString();
+  const active = ago(rules.activeDays);
+  let maybe = ago(rules.maybeDays);
+  const start = seasonStart(now, rules);
+  if (start && now.getTime() - Date.parse(start) < rules.maybeDays * DAY_MS && cut.since < maybe) maybe = cut.since;
+  const aggressive = start && start < maybe ? start : maybe;
+  const warn = rules.warnFor === "active" ? active : rules.warnFor === "maybe" ? maybe : cut.since;
+  return { active, maybe, aggressive, warn };
+}
+
+export function grade(spot: SwoopSpot, g: GradeCut): Grade {
+  return spot.last_report >= g.active ? "a" : spot.last_report >= g.maybe ? "m" : "q";
+}
+
+// The spots with an aggressive report since the cut, from a list of reports.
+export function aggressiveSpots(reports: { spot_id: number; at: string; aggressive: number }[], g: GradeCut): Set<number> {
+  return new Set(reports.filter((r) => r.aggressive && r.at >= g.aggressive).map((r) => r.spot_id));
+}
+
+// Live means the Karoo warns for it: known, in season, not held waiting to be
+// confirmed, and reported recently enough for warnFor.
+export function isLive(spot: SwoopSpot, now: Date, rules: SwoopRules, cut = knownCut(now, rules), g = gradeCut(now, rules, cut)): boolean {
+  return !spot.held && inSeason(now, rules) && isKnown(spot, now, rules, cut) && spot.last_report >= g.warn;
 }
 
 // A spot made by a website report is held: it shows on the map as unconfirmed
@@ -185,8 +245,8 @@ export function confirmsHeld(spot: SwoopSpot, report: SwoopReport): boolean {
 export function liveSpots(
   spots: SwoopSpot[], now: Date, rules: SwoopRules, at?: { lat: number; lng: number }, cap = MAX_SPOTS,
 ): SwoopSpot[] {
-  const cut = knownCut(now, rules);
-  const live = spots.filter((s) => isLive(s, now, rules, cut));
+  const cut = knownCut(now, rules), g = gradeCut(now, rules, cut);
+  const live = spots.filter((s) => isLive(s, now, rules, cut, g));
   if (at) {
     const dist = new Map(live.map((s) => [s.id, haversineM(at.lat, at.lng, s.lat, s.lng)]));
     live.sort((a, b) => dist.get(a.id)! - dist.get(b.id)!);
@@ -218,8 +278,11 @@ export function localDay(when: string): string {
   return localClock(when, TIME_ZONE).toISOString().slice(0, 10);
 }
 
-// What the Karoo is sent: short keys, positions to a metre, dates to the day.
-export function forKaroo(s: SwoopSpot): { id: number; lat: number; lng: number; name: string | null; last: string; n: number } {
+// What the Karoo is sent: short keys, positions to a metre, dates to the day,
+// the grade, and ag 1 for an aggressive bird.
+export function forKaroo(s: SwoopSpot, g: GradeCut, aggressive: boolean): {
+  id: number; lat: number; lng: number; name: string | null; last: string; n: number; g: Grade; ag: number;
+} {
   return {
     id: s.id,
     lat: Math.round(s.lat * 1e5) / 1e5,
@@ -227,11 +290,26 @@ export function forKaroo(s: SwoopSpot): { id: number; lat: number; lng: number; 
     name: s.name,
     last: localDay(s.last_report),
     n: s.reports,
+    g: grade(s, g),
+    ag: aggressive ? 1 : 0,
   };
 }
 
+// The first letter of what most of a spot's reporters were doing (c, w, r or
+// o), or null when none said. A tie goes to the first in the alphabet.
+export function mostlyDoing(activities: (string | null | undefined)[]): string | null {
+  const n = new Map<string, number>();
+  for (const a of activities) if (a) n.set(a, (n.get(a) ?? 0) + 1);
+  let best: string | null = null;
+  for (const [a, k] of n) if (best === null || k > n.get(best)! || (k === n.get(best)! && a < best)) best = a;
+  return best ? best[0] : null;
+}
+
 // What the public map is sent: position to about 10 m, the day, the count,
-// and 1 if the spot is still waiting to be confirmed.
-export function forMap(s: SwoopSpot): [number, number, string, number, number] {
-  return [Math.round(s.lat * 1e4) / 1e4, Math.round(s.lng * 1e4) / 1e4, localDay(s.last_report), s.reports, s.held ? 1 : 0];
+// 1 if the spot is still waiting to be confirmed, the grade, 1 for an
+// aggressive bird, and what most reporters were doing.
+export type MapSpot = [number, number, string, number, number, Grade, number, string | null];
+export function forMap(s: SwoopSpot, g: GradeCut, aggressive: boolean, doing: string | null): MapSpot {
+  return [Math.round(s.lat * 1e4) / 1e4, Math.round(s.lng * 1e4) / 1e4, localDay(s.last_report), s.reports, s.held ? 1 : 0,
+    grade(s, g), aggressive ? 1 : 0, doing];
 }
