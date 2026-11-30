@@ -4,7 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 /** A swoop this rider marked, kept on the Karoo whether or not it was sent to the shared map. */
-data class Mark(val lat: Double, val lng: Double, val atMs: Long)
+data class Mark(val lat: Double, val lng: Double, val atMs: Long, val aggressive: Boolean = false)
 
 /**
  * The rider's own marks, as spots to warn for. Plain Kotlin, tested on a computer.
@@ -21,9 +21,19 @@ object Marks {
     /** The swooping months until the shared map says otherwise. */
     val MONTHS = listOf(8, 9, 10, 11)
 
-    /** The list with one more mark. A mark beside an older one replaces it; stale ones go. */
-    fun add(marks: List<Mark>, mark: Mark): List<Mark> =
-        marks.filter { mark.atMs - it.atMs < KEEP_MS && Geo.metres(it.lat, it.lng, mark.lat, mark.lng) > JOIN_M } + mark
+    /** An aggressive mark stays aggressive for this long, so a later plain mark of the same bird keeps the flag. */
+    const val AGGRESSIVE_MS = 200L * 24 * 3_600_000
+
+    /**
+     * The list with one more mark. A mark beside an older one replaces it, and keeps its aggressive
+     * flag from the same season. Stale ones go.
+     */
+    fun add(marks: List<Mark>, mark: Mark): List<Mark> {
+        val (beside, rest) = marks.filter { mark.atMs - it.atMs < KEEP_MS }
+            .partition { Geo.metres(it.lat, it.lng, mark.lat, mark.lng) <= JOIN_M }
+        val aggressive = mark.aggressive || beside.any { it.aggressive && mark.atMs - it.atMs < AGGRESSIVE_MS }
+        return rest + mark.copy(aggressive = aggressive)
+    }
 
     /**
      * The marks as spots, for this moment. Empty outside the swooping months. A mark beside a spot
@@ -34,7 +44,7 @@ object Marks {
         return marks
             .filter { nowMs - it.atMs < KEEP_MS }
             .filter { mark -> pool.none { Geo.metres(it.lat, it.lng, mark.lat, mark.lng) <= JOIN_M } }
-            .map { Spot(idFor(it), it.lat, it.lng, "Your mark", day(it.atMs, zone), 1) }
+            .map { Spot(idFor(it), it.lat, it.lng, "Your mark", day(it.atMs, zone), 1, "a", it.aggressive) }
     }
 
     /** True in a swooping month, by the Karoo's own clock and time zone. */

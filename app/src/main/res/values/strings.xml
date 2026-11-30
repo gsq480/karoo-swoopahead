@@ -5,4 +5,5 @@
     <string name="swoop_name">Magpie</string>
     <string name="swoop_description">Distance to the nearest magpie swooping spot. Tap it to mark a swoop where you are</string>
     <string name="action_mark_swoop">Mark a swoop</string>
+    <string name="action_mark_aggressive">Mark aggressive</string>
 </resources>

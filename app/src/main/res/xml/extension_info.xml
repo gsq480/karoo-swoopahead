@@ -15,4 +15,7 @@
     <BonusAction
         actionId="mark-swoop"
         displayName="@string/action_mark_swoop" />
+    <BonusAction
+        actionId="mark-aggressive"
+        displayName="@string/action_mark_aggressive" />
 </ExtensionInfo>

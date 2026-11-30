@@ -8,8 +8,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** A magpie swooping spot, as the shared map sends it. `last` is the day of its latest report, YYYY-MM-DD. */
-data class Spot(val id: Int, val lat: Double, val lng: Double, val name: String?, val last: String, val n: Int)
+/**
+ * A magpie swooping spot, as the shared map sends it. `last` is the day of its latest report,
+ * YYYY-MM-DD. `grade` is "a" when it is swooping now and "m" when it may still be. `aggressive`
+ * is true when someone reported an aggressive bird there this season.
+ */
+data class Spot(
+    val id: Int, val lat: Double, val lng: Double, val name: String?, val last: String, val n: Int,
+    val grade: String = "a", val aggressive: Boolean = false,
+)
 
 /** Where the Karoo is, and when it knew. */
 data class Fix(val lat: Double, val lng: Double, val atMs: Long)
@@ -101,6 +108,13 @@ class SwoopRule(
         fun nearest(fix: Fix, spots: List<Spot>): Warning? =
             spots.minByOrNull { Geo.metres(fix.lat, fix.lng, it.lat, it.lng) }
                 ?.let { Warning(it, Geo.metres(fix.lat, fix.lng, it.lat, it.lng).roundToInt()) }
+
+        /** The warning's first line: an aggressive bird first, then how sure the map is it still swoops. */
+        fun title(spot: Spot): String = when {
+            spot.aggressive -> "Aggressive magpie"
+            spot.grade == "m" -> "Magpie maybe"
+            else -> "Magpie ahead"
+        }
 
         /** "180 m · Northbourne Ave · last 3 Nov": the second line of the warning. */
         fun detail(warning: Warning): String = listOfNotNull(

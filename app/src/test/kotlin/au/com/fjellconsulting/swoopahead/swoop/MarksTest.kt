@@ -31,6 +31,19 @@ class MarksTest {
         assertEquals(october + 3_600_000, marks[0].atMs)
     }
 
+    @Test fun `an aggressive mark warns as aggressive, and a plain mark beside it keeps the flag`() {
+        var marks = Marks.add(emptyList(), Mark(lat0, lng0, october, aggressive = true))
+        marks = Marks.add(marks, Mark(north(100.0), lng0, october + 3_600_000))
+        assertTrue(marks.single().aggressive)
+        assertTrue(Marks.spots(marks, emptyList(), Marks.MONTHS, october + 7_200_000, zone).single().aggressive)
+    }
+
+    @Test fun `last season's aggressive bird is not aggressive this season`() {
+        var marks = Marks.add(emptyList(), Mark(lat0, lng0, october, aggressive = true))
+        marks = Marks.add(marks, Mark(lat0, lng0, at(2027, 9, 1)))
+        assertFalse(marks.single().aggressive)
+    }
+
     @Test fun `a mark 400 m away is a second bird`() {
         var marks = Marks.add(emptyList(), Mark(lat0, lng0, october))
         marks = Marks.add(marks, Mark(north(400.0), lng0, october + 3_600_000))

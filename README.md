@@ -6,21 +6,29 @@ those spots that riders fill by tapping. Free, with no account.
 - **The map and the way to report a swoop:** https://swoopahead.pages.dev
 - **This repo:** the Karoo extension in `app/`, and the website and its service in `web/`.
 
-This is version 0.1.2, a beta. Magpies swoop from about August to November, so outside those
+This is version 0.2.0, a beta. Magpies swoop from about August to November, so outside those
 months nothing warns.
 
 Swoop Ahead is free. If it's useful to you, you can [leave a tip](https://ko-fi.com/glen840924).
 
 ## What it does on a ride
 
-- About 250 m before a known spot, the Karoo shows **Magpie ahead** with the distance, the spot's
-  name and the date of its last report, and plays three rising beeps.
+- About 250 m before a known spot, the Karoo shows a warning with the distance, the spot's name
+  and the date of its last report:
+  - **Magpie ahead** and three rising beeps: the bird is swooping now.
+  - **Magpie maybe** and one beep: it swooped earlier in the season, and may still.
+  - **Aggressive magpie** and the three beeps twice: someone reported an aggressive bird there this
+    season.
 - The **Magpie** field shows the distance to the nearest spot. It reads CLEAR past 2 km and turns
   orange inside the warn distance.
 - Tap the field, or map the **Mark a swoop** action to a button, when a magpie swoops you. The
   Karoo shows **Swoop marked**.
 - Tapped by mistake? Tap again within 15 seconds. The field counts down, the Karoo shows **Mark
   cancelled**, and nothing is sent.
+- Then the Karoo asks **Aggressive bird?** for 20 seconds. Tap the field (or press the button) for
+  yes. Do nothing for no.
+- Map the **Mark aggressive** action to a button to mark an aggressive bird in one press, with no
+  question.
 - Spots show as caution pins on the Karoo's map.
 
 It warns once per pass, never while you ride away from a spot, and only while a ride is
@@ -45,7 +53,8 @@ To update, press and hold the app's icon on the Karoo and tap **Update**.
 
 ## What it sends
 
-- **When you mark a swoop:** its place, the time, your direction of travel, and a random id made
+- **When you mark a swoop:** its place, the time, your direction of travel, whether you said the
+  bird was aggressive, and a random id made
   once for your Karoo. The id lets the map tell one device sending junk from many riders
   reporting one bird. It names nobody and is never shown publicly.
 - **To fetch the spots near you:** your position rounded to a tenth of a degree, about 10 km.
@@ -75,6 +84,11 @@ On the app's screen on the Karoo:
 - In Victoria, the Victorian Government's "Map of Victoria with locations of swooping birds
   populated by the public" (Department of Energy, Environment and Climate Action), used under
   Creative Commons Attribution 4.0. Magpie records only.
+- Magpie Alert's public reports: each report's place, date, what the person was doing and whether
+  the bird was aggressive. Never the reporter's name or description.
+
+How recently a spot swooped sets its grade: swooping now, maybe, or quiet. The shared map's
+settings decide the cut-offs and which grades a Karoo is warned for.
 
 Reports within 150 m of each other are one spot. A spot stays on the map for two seasons after
 its last report.

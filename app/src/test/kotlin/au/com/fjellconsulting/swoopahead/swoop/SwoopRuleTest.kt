@@ -160,6 +160,13 @@ class SwoopRuleTest {
         assertNull(SwoopRule.nearest(north(0.0, 0), emptyList()))
     }
 
+    @Test fun theFirstLineOfTheWarning() {
+        assertEquals("Magpie ahead", SwoopRule.title(tree))
+        assertEquals("Magpie maybe", SwoopRule.title(tree.copy(grade = "m")))
+        assertEquals("Aggressive magpie", SwoopRule.title(tree.copy(aggressive = true)))
+        assertEquals("Aggressive magpie", SwoopRule.title(tree.copy(grade = "m", aggressive = true)))
+    }
+
     @Test fun theSecondLineOfTheWarning() {
         assertEquals("180 m · Northbourne Ave · last 3 Nov", SwoopRule.detail(Warning(tree, 184)))
         assertEquals("250 m · last 20 Oct", SwoopRule.detail(Warning(Spot(2, 0.0, 0.0, null, "2026-10-20", 1), 249)))

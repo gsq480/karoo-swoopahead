@@ -8,14 +8,18 @@ import java.io.File
 /** What the shared map decides and the Karoo only obeys. Defaults hold until the first sync. */
 data class SwoopConfig(val on: Boolean = true, val syncMin: Int = 30, val months: List<Int> = Marks.MONTHS)
 
-/** A swoop the rider marked, waiting to reach the shared map. `uid` lets the map count a resend once. */
-data class Tap(val lat: Double, val lng: Double, val heading: Double?, val at: String, val uid: String) {
+/**
+ * A swoop the rider marked, waiting to reach the shared map. `uid` lets the map count a resend
+ * once. `aggressive` is the rider's answer to "Aggressive bird?".
+ */
+data class Tap(val lat: Double, val lng: Double, val heading: Double?, val at: String, val uid: String, val aggressive: Boolean = false) {
     fun json(install: String? = null): String = JSONObject().apply {
         put("lat", lat)
         put("lng", lng)
         if (heading != null) put("heading", heading)
         put("at", at)
         put("uid", uid)
+        put("aggressive", aggressive)
         if (install != null) put("install", install)
     }.toString()
 }
@@ -57,7 +61,7 @@ class SwoopStore(context: Context) {
             val array = JSONArray(marksFile.readText())
             marks = (0 until array.length()).map { i ->
                 val m = array.getJSONArray(i)
-                Mark(m.getDouble(0), m.getDouble(1), m.getLong(2))
+                Mark(m.getDouble(0), m.getDouble(1), m.getLong(2), m.optInt(3, 0) == 1)
             }
         }
         runCatching { sentTaps = pairs(sentFile) }
@@ -66,7 +70,7 @@ class SwoopStore(context: Context) {
             val array = JSONArray(queueFile.readText())
             queue = (0 until array.length()).map { i ->
                 val j = array.getJSONObject(i)
-                Tap(j.getDouble("lat"), j.getDouble("lng"), if (j.has("heading")) j.getDouble("heading") else null, j.getString("at"), j.getString("uid"))
+                Tap(j.getDouble("lat"), j.getDouble("lng"), if (j.has("heading")) j.getDouble("heading") else null, j.getString("at"), j.getString("uid"), j.optBoolean("aggressive", false))
             }
         }
     }
@@ -101,6 +105,9 @@ class SwoopStore(context: Context) {
                 name = if (s.isNull("name")) null else s.optString("name"),
                 last = s.optString("last", ""),
                 n = s.optInt("n", 1),
+                // Lists synced before 0.2.0 carry neither: every spot then was swooping now.
+                grade = s.optString("g", "a"),
+                aggressive = s.optInt("ag", 0) == 1,
             )
         }
         val months = j.optJSONArray("months")?.let { m -> (0 until m.length()).map { m.getInt(it) }.filter { it in 1..12 } }
@@ -175,7 +182,7 @@ class SwoopStore(context: Context) {
     }
 
     private fun saveMarks() {
-        marksFile.writeText(JSONArray(marks.map { JSONArray(listOf(it.lat, it.lng, it.atMs)) }).toString())
+        marksFile.writeText(JSONArray(marks.map { JSONArray(listOf(it.lat, it.lng, it.atMs, if (it.aggressive) 1 else 0)) }).toString())
     }
 
     private fun saveQueue() {
