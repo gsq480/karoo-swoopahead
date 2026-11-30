@@ -114,21 +114,44 @@ const form = $("#report-form");
 const STREET_ZOOM = 14;
 const UNDO_MS = 10 * 60_000;
 let map, placing = false, marker = null, place = null, humanKey = null, humanToken = "", lastSent = null, undoTimer = null;
+// Each spot: [lat, lng, last day, reports, held, grade (a active, m maybe, q quiet), aggressive, mostly doing].
 function geo(spots) {
-  return { type: "FeatureCollection", features: spots.map(([lat, lng, last, n, held]) => ({
-    type: "Feature", geometry: { type: "Point", coordinates: [lng, lat] }, properties: { last, n, held: held ? 1 : 0 } })) };
+  return { type: "FeatureCollection", features: spots.map(([lat, lng, last, n, held, g, ag, doing]) => ({
+    type: "Feature", geometry: { type: "Point", coordinates: [lng, lat] },
+    properties: { last, n, held: held ? 1 : 0, g, ag: ag ? 1 : 0, doing, rank: { q: 0, m: 1, a: 2 }[g] + (ag ? 3 : 0) } })) };
+}
+const GRADE = { a: "Swooping now.", m: "Maybe still swooping.", q: "Quiet lately." };
+const SWOOPS = { c: "Mostly swoops cyclists.", w: "Mostly swoops walkers.", r: "Mostly swoops runners." };
+function spotText(p) {
+  const reports = `${p.n} ${p.n === 1 ? "report" : "reports"}, last on ${p.last}.`;
+  return [p.held ? "Not confirmed yet." : GRADE[p.g], reports, p.ag ? "Aggressive bird." : "", SWOOPS[p.doing] || ""].filter(Boolean).join(" ");
 }
 async function loadSpots(fresh) {
   const data = await (await fetch("/api/map" + (fresh ? "?t=" + Date.now() : ""))).json();
   humanKey = data.human_check_key;
   const waiting = data.spots.filter((s) => s[4]).length;
   const n = data.spots.length - waiting;
+  const now = data.spots.filter((s) => !s[4] && s[5] === "a").length;
   const more = waiting ? ` ${waiting} more ${waiting === 1 ? "is" : "are"} waiting to be confirmed.` : "";
+  const known = `${n.toLocaleString("en-AU")} known ${n === 1 ? "spot" : "spots"}`;
   count.textContent = n === 0
     ? (waiting ? `No confirmed spots yet. ${waiting} ${waiting === 1 ? "is" : "are"} waiting to be confirmed.` : "No spots yet. The first report makes the first one.")
-    : `${n.toLocaleString("en-AU")} ${n === 1 ? "spot" : "spots"} reported by riders${data.season ? "." : ", waiting for August."}${more}`;
+    : (data.season ? `${known}, ${now.toLocaleString("en-AU")} swooping now.` : `${known}, waiting for August.`) + more;
+  if (data.active_days) describeGrades(data);
   if (data.tip_url) { const tip = $("#tip"); tip.href = data.tip_url; tip.hidden = false; }
   return data.spots;
+}
+// The day counts and which grades warn are set on the admin page, so the words follow them.
+const span = (d) => d % 7 ? `${d} days` : d === 7 ? "week" : `${d / 7} weeks`;
+function describeGrades({ active_days: a, maybe_days: m, warn_for: w }) {
+  part("legend-a").textContent = `a report in the last ${span(a)}`;
+  part("legend-m").textContent = `a report in the last ${span(m)}`;
+  const warn = {
+    active: `Only a bird reported in the last ${span(a)} warns you. One last reported longer ago may have stopped, so it stays quiet.`,
+    maybe: `A bird reported in the last ${span(a)} warns you as Magpie ahead. One last reported up to ${span(m)} ago warns more quietly, as Magpie maybe, because it may have stopped. Early in the season, before many reports are in, every known spot warns as a maybe.`,
+    all: `Yes. A bird reported in the last ${span(a)} warns you as Magpie ahead, and any older spot warns more quietly, as Magpie maybe.`,
+  }[w];
+  if (warn) $("#q-warn").dataset.a = warn + " A bird that has been aggressive this season says so in the warning.";
 }
 async function refreshSpots() {
   const spots = await loadSpots(true).catch(() => null);
@@ -143,17 +166,20 @@ async function startMap() {
   map.addControl(new maplibregl.GeolocateControl({ fitBoundsOptions: { maxZoom: 15 } }));
   map.on("load", () => {
     map.addSource("spots", { type: "geojson", data: geo(spots) });
-    // A confirmed spot is a solid dot. One still waiting is hollow.
-    map.addLayer({ id: "spots", type: "circle", source: "spots", paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 4, 13, 10],
-      "circle-color": ["case", ["==", ["get", "held"], 1], "#f3f5f1", "#fc5200"],
-      "circle-stroke-color": ["case", ["==", ["get", "held"], 1], "#fc5200", "#121412"],
-      "circle-stroke-width": ["case", ["==", ["get", "held"], 1], 2.5, 1.5] } });
+    // Colour by grade: swooping now is solid orange, maybe is pale orange, quiet is a small grey
+    // dot. A dark ring marks an aggressive bird. A spot still waiting to be confirmed is hollow.
+    const shade = ["match", ["get", "g"], "a", "#fc5200", "m", "#fdb18c", "#a3a8a0"];
+    const held = ["==", ["get", "held"], 1], ag = ["==", ["get", "ag"], 1];
+    map.addLayer({ id: "spots", type: "circle", source: "spots", layout: { "circle-sort-key": ["get", "rank"] }, paint: {
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, ["match", ["get", "g"], "q", 2.5, 4], 13, ["match", ["get", "g"], "q", 6, 10]],
+      "circle-color": ["case", held, "#f3f5f1", shade],
+      "circle-stroke-color": ["case", ag, "#121412", held, shade, "#f3f5f1"],
+      "circle-stroke-width": ["case", ag, 3, held, 2.5, 1] } });
     map.on("click", "spots", (e) => {
       if (placing) return;
       const p = e.features[0].properties;
       new maplibregl.Popup({ closeButton: false }).setLngLat(e.features[0].geometry.coordinates)
-        .setText(`${p.held ? "Not confirmed yet. " : ""}${p.n} ${p.n === 1 ? "report" : "reports"}, last on ${p.last}`).addTo(map);
+        .setText(spotText(p)).addTo(map);
     });
     map.on("click", (e) => {
       if (!placing) return;
@@ -198,7 +224,7 @@ function stopReport() {
   form.reset(); $("#rf-date").hidden = true; $("#rf-facts-note").textContent = "";
 }
 function facts() {
-  const when = form.elements.when.value, activity = form.elements.activity.value;
+  const when = form.elements.when.value, activity = form.elements.activity.value, aggressive = form.elements.aggressive.value;
   let day = new Date();
   if (when === "yesterday") day = new Date(Date.now() - 86_400_000);
   if (when === "date") {
@@ -208,8 +234,9 @@ function facts() {
     if (v > $("#rf-date").max || v < $("#rf-date").min) return { problem: "Pick a day in the last two weeks." };
   }
   if (!activity) return { problem: "Say what you were doing." };
+  if (!aggressive) return { problem: "Say whether the bird was aggressive." };
   if (!$("#rf-true").checked) return { problem: "Tick the box to say it really happened." };
-  return { day, activity };
+  return { day, activity, aggressive: aggressive === "yes" };
 }
 const DOING = { cycling: "cycling", walking: "walking", running: "running", other: "doing something else" };
 $("#report").addEventListener("click", startReport);
@@ -223,7 +250,7 @@ $("#rf-facts-next").addEventListener("click", () => {
   const f = facts();
   $("#rf-facts-note").textContent = f.problem || "";
   if (f.problem) return;
-  $("#rf-summary").textContent = `A swoop on ${f.day.toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })}, while ${DOING[f.activity]}, at the pin on the map.`;
+  $("#rf-summary").textContent = `A swoop on ${f.day.toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })}, while ${DOING[f.activity]}, ${f.aggressive ? "by an aggressive bird" : "not an aggressive bird"}, at the pin on the map.`;
   show("rf-review");
   showHumanCheck();
 });
@@ -243,7 +270,7 @@ $("#send").addEventListener("click", async () => {
   const uid = "web-" + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2));
   try {
     const res = await fetch("/api/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-      source: "web", lat: place.lat, lng: place.lng, at: f.day.toISOString(), uid, activity: f.activity, confirmed: true, human: humanToken }) });
+      source: "web", lat: place.lat, lng: place.lng, at: f.day.toISOString(), uid, activity: f.activity, aggressive: f.aggressive, confirmed: true, human: humanToken }) });
     const answer = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(
       res.status === 429 ? "That's the limit for one hour. Try again later." :

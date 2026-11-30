@@ -16,6 +16,7 @@ export async function onRequestGet({ env }: any): Promise<Response> {
     months: rules.seasonMonths,
     active_days: rules.activeDays,
     maybe_days: rules.maybeDays,
+    warn_for: rules.warnFor,
     tip_url: settings.tip_url || null,
     human_check_key: env.TURNSTILE_SITE_KEY ?? null,
   }, "spots", await mapSpotsJson(env.DB, cut, gradeCut(now, rules, cut), now), 200, { "Cache-Control": "public, max-age=120" });

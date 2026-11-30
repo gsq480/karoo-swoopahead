@@ -62,7 +62,14 @@
   <div class="map-words">
     <h2 class="reveal">Where they swoop</h2>
     <p class="reveal" data-part="map-count">Loading the spots riders have reported.</p>
-    <p class="reveal">Got swooped off the bike, or on a walk? Add the spot. A report carries a place, a day and what you were doing, and nothing about you.</p>
+    <ul class="legend reveal" aria-label="What the dots mean">
+      <li><i class="dot a"></i><span>Swooping now: <span data-part="legend-a">a report in the last two weeks</span></span></li>
+      <li><i class="dot m"></i><span>Maybe: <span data-part="legend-m">a report in the last six weeks</span></span></li>
+      <li><i class="dot q"></i>Quiet: nothing reported lately</li>
+      <li><i class="dot ag"></i>Ringed: an aggressive bird this season</li>
+      <li><i class="dot held"></i>Hollow: waiting to be confirmed</li>
+    </ul>
+    <p class="reveal">Got swooped off the bike, or on a walk? Add the spot. A report carries a place, a day, what you were doing and whether the bird was aggressive, and nothing about you.</p>
     <button class="button reveal" type="button" id="report">Report a swoop</button>
 
     <form class="report" id="report-form" hidden novalidate>
@@ -85,6 +92,11 @@
           <label><input type="radio" name="activity" value="walking" id="rf-walking"> Walking</label>
           <label><input type="radio" name="activity" value="running" id="rf-running"> Running</label>
           <label><input type="radio" name="activity" value="other" id="rf-else"> Something else</label>
+        </div>
+        <p class="ask" id="rf-ag-ask">Aggressive bird?</p>
+        <div class="choices" role="radiogroup" aria-labelledby="rf-ag-ask">
+          <label><input type="radio" name="aggressive" value="yes" id="rf-ag-yes"> Yes</label>
+          <label><input type="radio" name="aggressive" value="no" id="rf-ag-no"> No</label>
         </div>
         <label class="tick"><input type="checkbox" id="rf-true"> This happened to me, or I saw it happen.</label>
         <p class="problem" id="rf-facts-note" role="alert"></p>
@@ -146,8 +158,9 @@
       <li><button type="button" aria-controls="answer" data-a="The Karoo 3, installed from your phone. It should also run on a Karoo 2 over a cable, but that hasn't been tested yet.">Which Karoos does it work on?</button></li>
       <li><button type="button" aria-controls="answer" data-a="Anyone can report, so a spot can be wrong. Wrong spots get removed: open an issue on GitHub and say where. On your own Karoo, Remove my last mark undoes a slip of the thumb.">What if a spot is wrong?</button></li>
       <li><button type="button" aria-controls="answer" data-a="That's when magpies nest and swoop across most of Australia, with September the peak. Outside those months nothing warns, and the spots wait for next season.">Why only August to November?</button></li>
-      <li><button type="button" aria-controls="answer" data-a="From riders tapping the Magpie field, and from reports made on this page. Reports within 150 m of each other are one spot. A spot stays for two seasons after its last report.">Where do the spots come from?</button></li>
-      <li><button type="button" aria-controls="answer" data-a="No. Magpie Alert is a separate, long-running website. Swoop Ahead isn't connected to it and uses none of its data.">Is this Magpie Alert?</button></li>
+      <li><button type="button" aria-controls="answer" data-a="From riders tapping the Magpie field, from reports made on this page, and from Magpie Alert's public reports. Reports within 150 m of each other are one spot. A spot stays for two seasons after its last report.">Where do the spots come from?</button></li>
+      <li><button type="button" aria-controls="answer" data-a="No. Magpie Alert is a separate, long-running website, and Swoop Ahead isn't connected to it. Its public reports are on this map: the place, the day, what the person was doing and whether the bird was aggressive. Never a name or a description.">Is this Magpie Alert?</button></li>
+      <li><button type="button" id="q-warn" aria-controls="answer" data-a="A bird reported in the last 2 weeks warns you as Magpie ahead. One last reported up to 6 weeks ago warns more quietly, as Magpie maybe, because it may have stopped. Early in the season, before many reports are in, every known spot warns as a maybe. A bird that has been aggressive this season says so in the warning.">Does it warn for every spot?</button></li>
       <li><button type="button" aria-controls="answer" data-a="It turns off on the app's screen: Send my marks to the shared map. Your marks then stay on your Karoo, and it still warns you for them.">Can I keep my marks to myself?</button></li>
     </ul>
   </div>

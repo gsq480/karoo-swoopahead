@@ -100,6 +100,15 @@ h1 span { display: block; }
 #rf-date { grid-column: 1 / -1; font: inherit; padding: 10px 12px; border: 1px solid var(--second); border-radius: 4px; background: #fff; color: var(--second); max-width: 100%; }
 .tick { align-items: flex-start; margin: 0 0 12px; max-width: 34ch; }
 .tick input { margin-top: 3px; }
+.ask { margin: 0 0 2px !important; font-weight: 500; }
+.legend { list-style: none; padding: 0; margin: 18px 0 0; font-size: var(--step-small); color: var(--soft); }
+.legend li { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.dot { flex: none; width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--ground); }
+.dot.a { background: #fc5200; }
+.dot.m { background: #fdb18c; }
+.dot.q { background: #a3a8a0; width: 8px; height: 8px; margin: 0 3px; }
+.dot.ag { background: #fc5200; border: 3px solid var(--second); }
+.dot.held { background: var(--ground); border: 2.5px solid #fc5200; }
 .problem { color: #9a1b00; font-weight: 500; min-height: 0; }
 .problem:empty { display: none; }
 #undo { margin-top: 10px; }

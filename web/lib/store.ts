@@ -73,7 +73,7 @@ export function settingProblem(key: string, value: string): string | null {
 // Null when the settings make sense together, otherwise what is wrong and
 // which key to show it against.
 export function settingsProblem(s: Record<string, string>): { key: string; problem: string } | null {
-  if (Number(s.active_days) >= Number(s.maybe_days)) return { key: "maybe_days", problem: "more days than active" };
+  if (Number(s.active_days) >= Number(s.maybe_days)) return { key: "maybe_days", problem: "more days than Swooping now" };
   return null;
 }
 
